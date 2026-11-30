@@ -31,7 +31,7 @@ import { PERIOD_LABELS, changeAudit, refreshGoogle, useAuditUi, type AuditPeriod
 import { DetailCompare, STEP_TAB, TAB_LABEL, tabsFor } from './DetailCompare';
 import { rankCandidates } from './match';
 import { GOOGLE_BID } from './settings';
-import { byProgress, useAuditModel, type AuditRow } from './model';
+import { googleOf, sortRows, useAuditModel, type AuditRow } from './model';
 import { AUDIT_STEPS, stepApplies, type AuditStep, type StepStatus } from './steps';
 
 /* ---------------------------------- labels ---------------------------------- */
@@ -266,7 +266,7 @@ function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { ro
   const select = useAuditUi((s) => s.select);
   const sort = useAuditUi((s) => s.sort);
   const setSort = useAuditUi((s) => s.setSort);
-  const rows = useMemo(() => (sort === 'progress' ? byProgress(all) : all), [all, sort]);
+  const rows = useMemo(() => sortRows(all, sort), [all, sort]);
   const head = 'border-b border-line px-3 py-2.5 text-[12px] font-medium text-muted';
   const cell = 'border-b border-line-2 px-3 py-2.5';
   return (
@@ -279,8 +279,11 @@ function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { ro
           value={sort}
           onChange={(v: AuditSort) => setSort(v)}
           options={[
+            { value: 'priority', label: 'Prioritet', title: 'Aktive, ikke færdige kampagner med størst omsætning i Google øverst – dem, der bør tages først' },
+            { value: 'googleRevenue', label: 'Omsætning i Google' },
+            { value: 'googleRoas', label: 'ROAS i Google', title: 'Bedste ROAS i Google øverst – kun kampagner med omsætning' },
             { value: 'spend', label: 'Forbrug' },
-            { value: 'progress', label: 'Fremskridt (færdige øverst)' },
+            { value: 'progress', label: 'Fremskridt' },
           ]}
         />
       </div>
@@ -294,6 +297,7 @@ function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { ro
                 <th className={cn(head, 'w-[140px]')}>Fremskridt</th>
                 <th className={cn(head, 'text-right')}>Omk. Microsoft</th>
                 <th className={cn(head, 'text-right')}>Omk. Google</th>
+                <th className={cn(head, 'text-right')}>Konv.værdi Google</th>
                 <th className={cn(head, 'text-right')}>ROAS Microsoft</th>
                 <th className={cn(head, 'pr-4 text-right')}>ROAS Google</th>
               </tr>
@@ -301,7 +305,9 @@ function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { ro
             <tbody>
               {rows.map((r) => {
                 const b = bingMetrics(r);
-                const g = googleMetrics(r.google);
+                // The suggested counterpart's numbers too (in grey) – priority is sorted on them until a match is confirmed.
+                const g = googleMetrics(googleOf(r));
+                const suggested = !r.google && !!r.suggestion;
                 const pct = r.progress.total ? Math.round((r.progress.done / r.progress.total) * 100) : 0;
                 return (
                   <tr key={r.bing.id} onClick={() => select(r.bing.id)} className="cursor-pointer transition-colors hover:bg-brand-50/30">
@@ -326,9 +332,16 @@ function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { ro
                       </span>
                     </td>
                     <td className={cn(cell, 'text-right tabular text-ink-2')}>{b ? fmtMoney(b.spend, bingCurrency) : '–'}</td>
-                    <td className={cn(cell, 'text-right tabular text-ink-2')}>{g ? fmtMoney(g.spend, googleCurrency) : '–'}</td>
+                    <td className={cn(cell, 'text-right tabular', suggested ? 'italic text-subtle' : 'text-ink-2')} title={suggested ? 'Forslag – ikke bekræftet' : undefined}>
+                      {g ? fmtMoney(g.spend, googleCurrency) : '–'}
+                    </td>
+                    <td className={cn(cell, 'text-right tabular', suggested ? 'italic text-subtle' : sort === 'googleRevenue' || sort === 'priority' ? 'font-medium text-ink' : 'text-ink-2')} title={suggested ? 'Forslag – ikke bekræftet' : undefined}>
+                      {g ? fmtMoney(g.revenue, googleCurrency) : '–'}
+                    </td>
                     <td className={cn(cell, 'text-right tabular text-ink-2')}>{b?.roas != null ? fmtNumber(b.roas, 2) : '–'}</td>
-                    <td className={cn(cell, 'pr-4 text-right tabular text-ink-2')}>{g?.roas != null ? fmtNumber(g.roas, 2) : '–'}</td>
+                    <td className={cn(cell, 'pr-4 text-right tabular', suggested ? 'italic text-subtle' : sort === 'googleRoas' ? 'font-medium text-ink' : 'text-ink-2')} title={suggested ? 'Forslag – ikke bekræftet' : undefined}>
+                      {g?.roas != null ? fmtNumber(g.roas, 2) : '–'}
+                    </td>
                   </tr>
                 );
               })}
