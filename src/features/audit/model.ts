@@ -7,7 +7,7 @@ import { useMemo } from 'react';
 import { useCampaigns, type CampaignRow } from '@/hooks/useAdsData';
 import { today } from '@/lib/format';
 import { useAccount } from '@/stores/account';
-import { auditRange, useAuditUi, useAudits, useGoogleCampaigns, type GoogleCampaign } from './data';
+import { auditRange, useAuditUi, useAudits, useGoogleCampaigns, type AuditSort, type GoogleCampaign } from './data';
 import { suggestMatch, type Suggestion } from './match';
 import { progressOf, type CampaignAudit, type Progress } from './steps';
 
@@ -28,6 +28,34 @@ const isActive = (status: string) => status === 'Active';
 export function byProgress(rows: AuditRow[]): AuditRow[] {
   const share = (r: AuditRow) => (r.progress.total ? r.progress.done / r.progress.total : 0);
   return [...rows].sort((a, b) => Number(b.finished) - Number(a.finished) || share(b) - share(a));
+}
+
+/** The Google campaign a row is held up against: the confirmed counterpart, else the suggested one. */
+export const googleOf = (r: AuditRow): GoogleCampaign | null => r.google ?? r.suggestion?.campaign ?? null;
+
+const googleRevenue = (r: AuditRow) => googleOf(r)?.metrics.revenue ?? 0;
+const googleRoas = (r: AuditRow) => {
+  const m = googleOf(r)?.metrics;
+  return m && m.spend > 0 && m.revenue > 0 ? m.revenue / m.spend : null;
+};
+
+/**
+ * The audit list in the chosen order (the incoming order – Microsoft spend – breaks ties):
+ * - googleRevenue: the Google counterpart's conversion value, largest first;
+ * - googleRoas: Google ROAS, best first – only campaigns with revenue, the rest after (a ROAS
+ *   on one sale says little);
+ * - priority: what to take first – active and not finished, by Google revenue; then active
+ *   without a Google counterpart; then finished; paused last.
+ */
+export function sortRows(rows: AuditRow[], sort: AuditSort): AuditRow[] {
+  if (sort === 'progress') return byProgress(rows);
+  if (sort === 'googleRevenue') return [...rows].sort((a, b) => googleRevenue(b) - googleRevenue(a));
+  if (sort === 'googleRoas') return [...rows].sort((a, b) => Number(googleRoas(b) !== null) - Number(googleRoas(a) !== null) || (googleRoas(b) ?? 0) - (googleRoas(a) ?? 0) || googleRevenue(b) - googleRevenue(a));
+  if (sort === 'priority') {
+    const rank = (r: AuditRow) => (!isActive(r.bing.status) ? 3 : r.finished ? 2 : googleRevenue(r) > 0 ? 0 : 1);
+    return [...rows].sort((a, b) => rank(a) - rank(b) || googleRevenue(b) - googleRevenue(a));
+  }
+  return rows;
 }
 
 export type AuditGroup = 'started' | 'todo' | 'finished' | 'paused';

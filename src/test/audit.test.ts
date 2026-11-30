@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyOp, parseOp } from '@/features/audit/ops';
 import { nameScore, suggestMatch } from '@/features/audit/match';
 import { AUDIT_STEPS, progressOf, stepApplies, type CampaignAudit } from '@/features/audit/steps';
-import { byProgress, groupOf, type AuditRow } from '@/features/audit/model';
+import { byProgress, groupOf, sortRows, type AuditRow } from '@/features/audit/model';
 import { changeAudit, readAudits, type AuditStorage } from '../../cloudflare/src/audit';
 
 function memoryStorage(): AuditStorage & { data: Map<string, unknown> } {
@@ -136,4 +136,30 @@ describe('Shopping, "Færdig" and sorting by progress', () => {
     const sorted = byProgress([r('a', 2), r('b', 10), r('c', 5), r('d', 2), r('e', 10)]);
     expect(sorted.map((x) => x.bing.id)).toEqual(['b', 'e', 'c', 'a', 'd']);
   });
+
+  it('sorts by the Google counterpart: revenue, ROAS (only with revenue) and priority – what to take first', () => {
+    const g = (spend: number, revenue: number) => ({ metrics: { impressions: 0, clicks: 0, spend, conversions: 0, revenue } });
+    const r = (id: string, o: { google?: ReturnType<typeof g> | null; suggestion?: ReturnType<typeof g>; status?: string; finished?: boolean }) =>
+      ({
+        bing: { id, status: o.status ?? 'Active' },
+        google: o.google ?? null,
+        suggestion: o.suggestion ? { campaign: o.suggestion } : null,
+        progress: { done: o.finished ? 10 : 2, total: 10 },
+        finished: !!o.finished,
+      }) as unknown as AuditRow;
+    const rows = [
+      r('small', { google: g(100, 1000) }), // ROAS 10 on little money
+      r('big', { google: g(10_000, 60_000) }), // ROAS 6
+      r('suggested', { suggestion: g(5000, 40_000) }), // ROAS 8, not confirmed yet
+      r('none', {}),
+      r('done', { google: g(20_000, 90_000), finished: true }),
+      r('paused', { google: g(30_000, 200_000), status: 'Paused' }),
+    ];
+    expect(sortRows(rows, 'googleRevenue').map((x) => x.bing.id)).toEqual(['paused', 'done', 'big', 'suggested', 'small', 'none']);
+    expect(sortRows(rows, 'googleRoas').map((x) => x.bing.id)).toEqual(['small', 'suggested', 'paused', 'big', 'done', 'none']);
+    // Priority: active and not finished by Google revenue; then without Google; finished; paused.
+    expect(sortRows(rows, 'priority').map((x) => x.bing.id)).toEqual(['big', 'suggested', 'small', 'none', 'done', 'paused']);
+    expect(sortRows(rows, 'spend')).toBe(rows);
+  });
 });
+

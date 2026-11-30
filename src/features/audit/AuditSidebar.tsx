@@ -10,7 +10,7 @@ import { EASE } from '@/components/motion';
 import { Tooltip } from '@/components/ui/overlays';
 import { cn } from '@/lib/utils';
 import { useAuditUi } from './data';
-import { groupOf, useAuditModel, type AuditGroup, type AuditRow } from './model';
+import { groupOf, sortRows, useAuditModel, type AuditGroup, type AuditRow } from './model';
 
 /** `onGrey`: the bar sits on the grey of a picked row, where the usual grey track would vanish. */
 function Bar({ done, total, className, onGrey = false }: { done: number; total: number; className?: string; onGrey?: boolean }) {
@@ -139,7 +139,9 @@ export function AuditSidebar() {
   // What the person folded or unfolded; the rest follows the defaults in GROUPS.
   const [toggled, setToggled] = useState<Partial<Record<AuditGroup, boolean>>>({});
   const q = query.trim().toLowerCase();
-  const shown = q ? rows.filter((r) => r.bing.name.toLowerCase().includes(q)) : rows;
+  // The same order as the overview's "Sortér efter" (priority, Google revenue …), within each group.
+  const sort = useAuditUi((s) => s.sort);
+  const shown = sortRows(q ? rows.filter((r) => r.bing.name.toLowerCase().includes(q)) : rows, sort);
   const selectedGroup = rows.find((r) => r.bing.id === selected);
 
   return (

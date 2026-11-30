@@ -206,7 +206,11 @@ export function auditRange(period: AuditPeriod, today: string): DateRange {
 export type CompareTab = 'products' | 'negatives' | 'keywords' | 'searchterms' | 'ads';
 
 /** "Alle kampagner": running campaigns by spend (as in the sidebar), or the most finished first. */
-export type AuditSort = 'spend' | 'progress';
+/**
+ * How the audit's campaigns are ordered: Microsoft spend, progress, the Google counterpart's
+ * revenue or ROAS, or priority (active, not finished, biggest Google revenue first).
+ */
+export type AuditSort = 'spend' | 'progress' | 'googleRevenue' | 'googleRoas' | 'priority';
 
 export const useAuditUi = create<{
   selected: string | null;
@@ -223,7 +227,8 @@ export const useAuditUi = create<{
   selected: null,
   period: '30',
   tab: null,
-  sort: 'spend',
+  // What to take first: active, not finished, biggest Google revenue.
+  sort: 'priority',
   select: (selected) => set({ selected }),
   setSort: (sort) => set({ sort }),
   setPeriod: (period) => set({ period }),
