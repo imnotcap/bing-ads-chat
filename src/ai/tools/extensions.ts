@@ -21,6 +21,12 @@ const INTENT_LABEL: Record<LocationIntent, string> = {
   PeopleInOrSearchingForOrViewingPages: 'Personer i eller interesseret i området',
 };
 
+/** Microsoft's PromotionOccasion values – each limits the promotion to Microsoft's window for it. */
+export const PROMOTION_OCCASIONS = ['BackToSchool','BlackFriday','BoxingDay','Carnival','ChineseNewYear','Christmas','CyberMonday','Diwali','Easter','EidAlAdha','EidAlFitr','EndOfSeason','Epiphany','FallSale','FathersDay','Halloween','Hanukkah','Holi','IndependenceDay','LaborDay','MothersDay','NationalDay','Navratri','NewYears','ParentsDay','Passover','Ramadan','RoshHashanah','SinglesDay','Songkran','SpringSale','StNicholasDay','SummerSale','ValentinesDay','WinterSale','WomensDay','YearEndGift'] as const;
+const LANGUAGES: Record<string, string> = { dansk: 'Danish', danish: 'Danish', engelsk: 'English', english: 'English', svensk: 'Swedish', swedish: 'Swedish', norsk: 'Norwegian', norwegian: 'Norwegian', tysk: 'German', german: 'German', finsk: 'Finnish', finnish: 'Finnish' };
+
+const OCCASION_DA: Record<string, string> = { BlackFriday: 'Black Friday', CyberMonday: 'Cyber Monday', Christmas: 'jul', NewYears: 'nytår', BoxingDay: '2. juledag', EndOfSeason: 'sæsonudsalg', WinterSale: 'vinterudsalg', SummerSale: 'sommerudsalg', SpringSale: 'forårsudsalg', FallSale: 'efterårsudsalg', ValentinesDay: 'Valentinsdag', MothersDay: 'Mors dag', FathersDay: 'Fars dag', Easter: 'påske', BackToSchool: 'skolestart', Halloween: 'Halloween' };
+
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const dk = (iso?: string) => (iso ? iso.split('-').reverse().map((x, i) => (i < 2 ? String(Number(x)) : x)).join('-') : '');
 const span = (a?: string, b?: string) => (a || b ? `${a ? dk(a) : 'nu'} – ${b ? dk(b) : 'ingen slut'}` : 'altid');
@@ -59,7 +65,7 @@ export const extensionTools = [
     name: 'add_sitelinks',
     kind: 'write',
     description:
-      'Add sitelinks (and at most one promotion, e.g. "Op til 60 % på møbler og inventar") to the account, a campaign or some of its ad groups – with the days they may show. Levels: scope "account" = on the account (shown in every campaign and ad group without its own), otherwise on the campaign (adGroupIds empty) or on the listed ad groups. Microsoft uses the most specific level: an ad group\'s own sitelinks replace the campaign\'s, a campaign\'s own replace the account\'s. ALWAYS checks for duplicates first: a sitelink to the same page or with the same text as one already on that account/campaign/ad group is skipped (shown on the card), and an identical one in the library is reused instead of created again. Microsoft: sitelink text max 25 characters with descriptions (35 without), the two descriptions max 35 each (both or none), at most 20 sitelinks per account, campaign or ad group; a promotion item max 20 characters, percentOff 60 = 60 %. Read back from Microsoft; new extensions are reviewed by Microsoft before they show.',
+      'Add sitelinks and/or one promotion ("Promoveringsaktiv", e.g. "Op til 66 % på Kontormøbler") to the account, a campaign or some of its ad groups – with the days they may show. Levels: scope "account" = on the account (shown in every campaign and ad group without its own), otherwise on the campaign (adGroupIds empty) or on the listed ad groups. Microsoft uses the most specific level: an ad group\'s own sitelinks replace the campaign\'s, a campaign\'s own replace the account\'s. ALWAYS checks for duplicates first: a sitelink to the same page or with the same text as one already on that account/campaign/ad group is skipped (shown on the card), and an identical one in the library is reused instead of created again. Microsoft: sitelink text max 25 characters with descriptions (35 without), the two descriptions max 35 each (both or none), at most 20 sitelinks per account, campaign or ad group; a promotion item max 20 characters, percentOff 66 = 66 % (Microsoft: 10.0 = 10 %), at most 20 promotions per place, one per item (an existing promotion for the same item is skipped). Read back from Microsoft; new extensions are reviewed by Microsoft before they show.',
     schema: z.object({
       scope: z.enum(['campaign', 'account']).optional().describe('account = on the account itself (no campaignId, no adGroupIds). Default campaign.'),
       campaignId: z.string().optional().describe('Required unless scope is account.'),
@@ -80,17 +86,21 @@ export const extensionTools = [
           item: z.string().min(1).max(20).describe('What is on offer, e.g. "Møbler og inventar".'),
           percentOff: z.number().positive().max(100).optional(),
           amountOff: z.number().positive().optional(),
-          upTo: z.boolean().optional().describe('"Op til" in front of the discount.'),
-          code: z.string().max(15).optional(),
+          upTo: z.boolean().optional().describe('"Op til" in front of the discount ("Op til procentrabat" / "Op til beløbsrabat").'),
+          code: z.string().max(15).optional().describe('Promotion code ("Kampagnekode"), if any.'),
+          ordersOverAmount: z.number().positive().optional().describe('"Ved køb over" – the order amount the offer needs, in the account currency.'),
+          occasion: z.enum(PROMOTION_OCCASIONS).optional().describe('"Anledning": leave out for none ("Ingen"). Black Friday → BlackFriday, Cyber Monday → CyberMonday, jul → Christmas, nytår → NewYears, 2. juledag/mellemjul → BoxingDay, udsalg → EndOfSeason/WinterSale/SummerSale, Valentins → ValentinesDay, mors/fars dag → MothersDay/FathersDay. An occasion limits the promotion to Microsoft\'s window for it – the dates must fall inside it.'),
+          language: z.string().optional().describe('"Sprog" – default Danish (Dansk → Danish, Engelsk → English …).'),
           finalUrl: z.string().url(),
           adGroupIds: z.array(z.string()).max(100).optional().describe('Attach to these ad groups (empty: the campaign).'),
         })
-        .optional(),
+        .optional()
+        .describe('A promotion ("Promoveringsaktiv", Danish UI: Promovering): e.g. item "Kontormøbler", "Op til procentrabat" 66 % → percentOff 66 + upTo true, "Beløbsrabat" 500 kr → amountOff 500. Dates: startDate/endDate below (the sheet\'s "Slutdato inkl." is the last day).'),
       startDate: isoDate.optional().describe('First day they may show (YYYY-MM-DD).'),
       endDate: isoDate.optional().describe('Last day they may show (YYYY-MM-DD), included.'),
       reason: z.string().describe('Why, in Danish – shown on the approval card.'),
     }),
-    label: (i) => `Tilføjer ${i.sitelinks?.length ?? 0} sitelinks${i.promotion ? ' og en kampagne' : ''}${i.scope === 'account' ? ' på kontoen' : ''}`,
+    label: (i) => `Tilføjer ${[i.sitelinks?.length ? `${i.sitelinks.length} sitelinks` : '', i.promotion ? 'en promovering' : ''].filter(Boolean).join(' og ')}${i.scope === 'account' ? ' på kontoen' : ''}`,
     async plan(input, ctx) {
       const b = ctx.backend;
       if (!b.addAdExtensions || !b.associateAdExtensions || !b.listAdExtensionAssociations) throw new Error('Sitelinks kan kun tilføjes på den rigtige Microsoft-konto.');
@@ -98,10 +108,12 @@ export const extensionTools = [
       if (!onAccount && !input.campaignId) throw new Error('Angiv kampagnen – eller scope "account" for sitelinks på hele kontoen.');
       if (onAccount && [...(input.sitelinks ?? []).flatMap((s) => s.adGroupIds ?? []), ...(input.promotion?.adGroupIds ?? [])].length)
         throw new Error('Sitelinks på kontoen kan ikke samtidig sættes på annoncegrupper – lav to kald.');
-      if (!input.sitelinks?.length && !input.promotion) throw new Error('Angiv sitelinks eller en kampagne.');
+      if (!input.sitelinks?.length && !input.promotion) throw new Error('Angiv sitelinks eller en promovering.');
       if (input.endDate && input.endDate < today()) throw new Error('Slutdatoen er passeret.');
       if (input.startDate && input.endDate && input.startDate > input.endDate) throw new Error('Startdatoen ligger efter slutdatoen.');
-      if (input.promotion && !input.promotion.percentOff === !input.promotion.amountOff) throw new Error('En kampagne skal have enten procent eller beløb i rabat – ikke begge.');
+      if (input.promotion && !input.promotion.percentOff === !input.promotion.amountOff) throw new Error('En promovering skal have enten procent- eller beløbsrabat – ikke begge og ikke ingen.');
+      const language = input.promotion?.language ? LANGUAGES[input.promotion.language.trim().toLowerCase()] : 'Danish';
+      if (input.promotion && !language) throw new Error(`Sproget "${input.promotion.language}" kendes ikke – brug fx Dansk eller Engelsk.`);
       for (const s of input.sitelinks ?? []) {
         if (!!s.description1 !== !!s.description2) throw new Error(`Sitelinket "${s.text}" skal have begge beskrivelser eller ingen.`);
         if (s.description1 && s.text.length > 25) throw new Error(`Sitelinket "${s.text}" er for langt: med beskrivelser må teksten højst være 25 tegn (35 uden).`);
@@ -130,7 +142,21 @@ export const extensionTools = [
         ...(input.promotion
           ? [
               {
-                ext: { kind: 'promotion' as const, item: input.promotion.item, percentOff: input.promotion.percentOff, amountOff: input.promotion.amountOff, upTo: input.promotion.upTo, code: input.promotion.code, finalUrl: input.promotion.finalUrl, language: 'Danish', currency: ctx.currency, startDate: input.startDate, endDate: input.endDate },
+                ext: {
+                  kind: 'promotion' as const,
+                  item: input.promotion.item,
+                  percentOff: input.promotion.percentOff,
+                  amountOff: input.promotion.amountOff,
+                  upTo: input.promotion.upTo,
+                  code: input.promotion.code,
+                  occasion: input.promotion.occasion,
+                  ordersOverAmount: input.promotion.ordersOverAmount,
+                  finalUrl: input.promotion.finalUrl,
+                  language: language!,
+                  currency: ctx.currency,
+                  startDate: input.startDate,
+                  endDate: input.endDate,
+                },
                 places: placesOf(input.promotion.adGroupIds),
               },
             ]
@@ -168,9 +194,9 @@ export const extensionTools = [
         const keep: Place[] = [];
         for (const p of w.places) {
           const key = `${w.ext.kind}|${placeKey(p)}`;
-          const there = (existing.get(key) ?? []).find((x) => sameLink(x, link));
-          if (there) skipped.push(`"${link.text}" – ${p.name} har allerede ${normUrl(there.finalUrl) === normUrl(link.finalUrl) ? 'et link til samme side' : 'et link med samme tekst'}: ${describeLink(there)}`);
-          else if ((planned.get(key) ?? []).some((x) => sameLink(x, link))) skipped.push(`"${link.text}" – står flere gange til ${p.name} (samme side eller tekst)`);
+          const there = (existing.get(key) ?? []).find((x) => sameLink(x, link, w.ext.kind));
+          if (there) skipped.push(`"${link.text}" – ${p.name} har allerede ${w.ext.kind === 'promotion' ? 'en promovering for samme vare' : normUrl(there.finalUrl) === normUrl(link.finalUrl) ? 'et link til samme side' : 'et link med samme tekst'}: ${describeLink(there)}`);
+          else if ((planned.get(key) ?? []).some((x) => sameLink(x, link, w.ext.kind))) skipped.push(`"${link.text}" – står flere gange til ${p.name} (samme side eller tekst)`);
           else {
             keep.push(p);
             planned.set(key, [...(planned.get(key) ?? []), link]);
@@ -179,13 +205,13 @@ export const extensionTools = [
         if (keep.length) items.push({ ext: w.ext, places: keep });
       }
       if (!items.length) throw new Error(`Intet at tilføje – alt findes allerede: ${skipped.join(' · ')}`);
-      // Microsoft: at most 20 sitelinks per account, campaign or ad group.
+      // Microsoft: at most 20 sitelinks (and 20 promotions) per account, campaign or ad group.
       for (const [key, list] of planned) {
-        if (!key.startsWith('sitelink|')) continue;
+        const kind = key.split('|')[0]!;
         const now = existing.get(key)?.length ?? 0;
         if (now + list.length > MAX_SITELINKS) {
-          const p = items.flatMap((i) => i.places).find((x) => `sitelink|${placeKey(x)}` === key);
-          throw new Error(`Microsoft tillader højst ${MAX_SITELINKS} sitelinks pr. konto, kampagne eller annoncegruppe – ${p?.name ?? 'stedet'} har ${now} og ville få ${list.length} til.`);
+          const p = items.flatMap((i) => i.places).find((x) => key.endsWith(`|${placeKey(x)}`));
+          throw new Error(`Microsoft tillader højst ${MAX_SITELINKS} ${kind === 'sitelink' ? 'sitelinks' : 'promoveringer'} pr. konto, kampagne eller annoncegruppe – ${p?.name ?? 'stedet'} har ${now} og ville få ${list.length} til.`);
         }
       }
 
@@ -208,11 +234,11 @@ export const extensionTools = [
       const where = (it: (typeof items)[number]) => it.places.map((p) => (p.level === 'AdGroup' ? nameOf.get(p.entityId) : p.level === 'Account' ? 'Hele kontoen' : 'Hele kampagnen')).join(', ');
       const lines: ChangeLine[] = items.map((it) => ({
         entity: LEVEL_DA[it.places[0]!.level],
-        field: `${it.ext.kind === 'sitelink' ? 'Sitelink' : 'Kampagne (promotion)'} · ${where(it)}`,
+        field: `${it.ext.kind === 'sitelink' ? 'Sitelink' : 'Promovering'} · ${where(it)}`,
         after:
           (it.ext.kind === 'sitelink'
             ? `${it.ext.text}${it.ext.description1 ? ` – ${it.ext.description1} / ${it.ext.description2}` : ''} → ${it.ext.finalUrl}`
-            : `${it.ext.upTo ? 'Op til ' : ''}${it.ext.percentOff ? `${it.ext.percentOff} %` : `${it.ext.amountOff} ${ctx.currency}`} på ${it.ext.item}${it.ext.code ? ` (kode ${it.ext.code})` : ''} → ${it.ext.finalUrl}`) + (it.reuseId ? ' (genbruger det eksisterende fra biblioteket)' : ''),
+            : `${it.ext.upTo ? 'Op til ' : ''}${it.ext.percentOff ? `${it.ext.percentOff} %` : `${it.ext.amountOff} ${ctx.currency}`} på ${it.ext.item}${it.ext.ordersOverAmount ? ` ved køb over ${it.ext.ordersOverAmount} ${ctx.currency}` : ''}${it.ext.code ? ` (kode ${it.ext.code})` : ''}${it.ext.occasion ? ` · anledning: ${OCCASION_DA[it.ext.occasion] ?? it.ext.occasion}` : ''}${it.ext.language !== 'Danish' ? ` · sprog: ${it.ext.language}` : ''} → ${it.ext.finalUrl}`) + (it.reuseId ? ' (genbruger det eksisterende fra biblioteket)' : ''),
         cells: { group: where(it) },
       }));
 
@@ -231,7 +257,7 @@ export const extensionTools = [
       return {
         plan: {
           kind: 'create',
-          title: `Sitelinks${input.promotion ? ' og kampagne' : ''} · ${c ? c.name : 'hele kontoen'}`,
+          title: `${[input.sitelinks?.length ? 'Sitelinks' : '', input.promotion ? 'promovering' : ''].filter(Boolean).join(' og ').replace(/^p/, 'P')} · ${c ? c.name : 'hele kontoen'}`,
           reason: input.reason,
           changes: lines,
           dailyBudgetDelta: 0,
@@ -285,7 +311,7 @@ export const extensionTools = [
           const state = await readBack(readState, checks, failedIndexes(createFailed));
           return report(verify(checks, createFailed, state), {
             noun: ['udvidelse', 'udvidelser'],
-            warnings: [...(skipped.length ? [`Sprunget over, fordi de findes i forvejen: ${skipped.join(' · ')}`] : []), ...attachErrors.map((e) => `Tilknytning: ${e}`), 'Nye sitelinks og kampagner afventer Microsofts godkendelse, før de vises.'],
+            warnings: [...(skipped.length ? [`Sprunget over, fordi de findes i forvejen: ${skipped.join(' · ')}`] : []), ...attachErrors.map((e) => `Tilknytning: ${e}`), 'Nye sitelinks og promoveringer afventer Microsofts godkendelse, før de vises.'],
           });
         },
       };
@@ -332,7 +358,7 @@ export const extensionTools = [
       const removals: Removal[] = [];
       if (input.duplicates) {
         for (const level of ['Account', 'Campaign', 'AdGroup'] as const)
-          for (const set of findDuplicates(now.get(level) ?? []))
+          for (const set of findDuplicates(now.get(level) ?? [], kind))
             for (const x of set.remove) removals.push({ level, item: x, why: `dublet af "${describeLink(set.keep)}" (beholdes)` });
       }
       for (const r of input.remove ?? []) {
@@ -349,7 +375,7 @@ export const extensionTools = [
       const lines: ChangeLine[] = removals.map((r) => ({
         entity: LEVEL_DA[r.level],
         entityId: r.item.entityId,
-        field: `${kind === 'sitelink' ? 'Sitelink' : 'Kampagne (promotion)'} · ${placeName(r.level, r.item.entityId)}`,
+        field: `${kind === 'sitelink' ? 'Sitelink' : 'Promovering'} · ${placeName(r.level, r.item.entityId)}`,
         before: `${describeLink(r.item)}${r.why ? ` – ${r.why}` : ''}`,
         after: 'Fjernet',
       }));
@@ -362,7 +388,7 @@ export const extensionTools = [
       if (emptied.length) notes.push(`${emptied.map((k) => placeName(k.split('|')[0] as ExtensionReadLevel, k.split('|')[1]!)).join(', ')} har derefter ingen egne – så vises sitelinks fra niveauet over (kampagne eller konto), hvis der er nogen.`);
 
       return {
-        plan: { kind: 'delete', title: `Fjern ${removals.length} ${kind === 'sitelink' ? 'sitelinks' : 'kampagner'} · ${c ? c.name : 'kontoen'}`, reason: input.reason, changes: lines, dailyBudgetDelta: 0, increasesSpend: false, campaignIds: c ? [c.id] : [], notes },
+        plan: { kind: 'delete', title: `Fjern ${removals.length} ${kind === 'sitelink' ? 'sitelinks' : 'promoveringer'} · ${c ? c.name : 'kontoen'}`, reason: input.reason, changes: lines, dailyBudgetDelta: 0, increasesSpend: false, campaignIds: c ? [c.id] : [], notes },
         execute: async () => {
           const failed: { index: number | null; message: string }[] = [];
           for (const level of ['Account', 'Campaign', 'AdGroup'] as const) {
@@ -451,13 +477,14 @@ export const extensionTools = [
         ...(x.finalUrl ? { url: x.finalUrl } : {}),
         ...(x.status ? { status: x.status } : {}),
       });
-      const dupes = (level: ExtensionReadLevel, list: AdExtensionAttachment[]) =>
-        findDuplicates(list).map((d) => ({
+      const dupes = (level: ExtensionReadLevel, list: AdExtensionAttachment[], kind: 'sitelink' | 'promotion' = 'sitelink') =>
+        findDuplicates(list, kind).map((d) => ({
+          kind,
           where: level === 'Account' ? 'Konto' : level === 'Campaign' ? `Kampagne: ${campaignName.get(d.entityId) ?? d.entityId}` : `Annoncegruppe: ${groupName.get(d.entityId) ?? d.entityId}`,
           keep: show(d.keep),
           duplicates: d.remove.map(show),
         }));
-      const duplicates = [...dupes('Account', sl.account), ...dupes('Campaign', sl.campaign), ...dupes('AdGroup', sl.adGroups)];
+      const duplicates = [...dupes('Account', sl.account), ...dupes('Campaign', sl.campaign), ...dupes('AdGroup', sl.adGroups), ...dupes('Account', pr.account, 'promotion'), ...dupes('Campaign', pr.campaign, 'promotion'), ...dupes('AdGroup', pr.adGroups, 'promotion')];
       const count = (list: AdExtensionAttachment[], id: string) => list.filter((x) => x.entityId === id).length;
       const dupNote = duplicates.length ? ` · ${duplicates.reduce((n, d) => n + d.duplicates.length, 0)} dubletter` : '';
       if (!c) {
@@ -470,6 +497,7 @@ export const extensionTools = [
               ownSitelinks: count(sl.campaign, x.id),
               shows: count(sl.campaign, x.id) ? 'its own (or its ad groups\' own)' : sl.account.length ? 'the account\'s (unless its ad groups have their own)' : 'none at campaign/account level',
               sitelinks: sl.campaign.filter((s) => s.entityId === x.id).map(show),
+              promotions: pr.campaign.filter((s) => s.entityId === x.id).map(show),
             })),
             duplicates,
             note: 'Microsoft uses the most specific level: ad group > campaign > account. Ad groups are not read here – call with campaignId for them. Duplicates: remove_sitelinks duplicates: true (the oldest is kept).',

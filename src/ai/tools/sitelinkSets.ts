@@ -8,6 +8,7 @@
  */
 import type { AdExtensionAttachment, AdExtensionInfo, ExtensionReadLevel } from '@/bing/types';
 
+/** Microsoft: at most 20 sitelinks – and 20 promotions – per account, campaign or ad group. */
 export const MAX_SITELINKS = 20;
 
 /** The page a link goes to: no protocol, www, tracking parameters, fragment or trailing slash. */
@@ -26,8 +27,12 @@ export function normUrl(url: string | undefined): string {
 
 export const normText = (s: string | undefined) => (s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
-/** The same sitelink for the searcher: the same page, or the same text. */
-export function sameLink(a: { text: string; finalUrl?: string }, b: { text: string; finalUrl?: string }): boolean {
+/**
+ * The same for the searcher. Sitelinks: the same page, or the same text. Promotions: the same
+ * item (several offers may share a landing page, but one item gets one promotion).
+ */
+export function sameLink(a: { text: string; finalUrl?: string }, b: { text: string; finalUrl?: string }, kind: 'sitelink' | 'promotion' = 'sitelink'): boolean {
+  if (kind === 'promotion') return normText(a.text) === normText(b.text);
   const ua = normUrl(a.finalUrl);
   return (!!ua && ua === normUrl(b.finalUrl)) || normText(a.text) === normText(b.text);
 }
@@ -47,8 +52,8 @@ export interface DuplicateSet {
   remove: AdExtensionAttachment[];
 }
 
-/** Per entity: sitelinks that go to the same page or carry the same text. */
-export function findDuplicates(list: AdExtensionAttachment[]): DuplicateSet[] {
+/** Per entity: sitelinks that go to the same page or carry the same text (promotions: the same item). */
+export function findDuplicates(list: AdExtensionAttachment[], kind: 'sitelink' | 'promotion' = 'sitelink'): DuplicateSet[] {
   const byEntity = new Map<string, AdExtensionAttachment[]>();
   for (const x of list) byEntity.set(x.entityId, [...(byEntity.get(x.entityId) ?? []), x]);
   const out: DuplicateSet[] = [];
@@ -58,7 +63,7 @@ export function findDuplicates(list: AdExtensionAttachment[]): DuplicateSet[] {
     for (const keep of sorted) {
       if (used.has(keep.extensionId)) continue;
       used.add(keep.extensionId);
-      const remove = sorted.filter((x) => !used.has(x.extensionId) && x.extensionId !== keep.extensionId && sameLink(keep, x));
+      const remove = sorted.filter((x) => !used.has(x.extensionId) && x.extensionId !== keep.extensionId && sameLink(keep, x, kind));
       // The same extension attached twice is one association – not a duplicate.
       remove.forEach((x) => used.add(x.extensionId));
       if (remove.length) out.push({ entityId, keep, remove });

@@ -904,6 +904,8 @@ export class LiveBackend implements AdsBackend {
               DiscountModifier: e.upTo ? 'UpTo' : 'None',
               ...(e.percentOff ? { PercentOff: e.percentOff } : { MoneyAmountOff: e.amountOff }),
               ...(e.code ? { PromotionCode: e.code } : {}),
+              ...(e.occasion ? { PromotionOccasion: e.occasion } : {}),
+              ...(e.ordersOverAmount ? { OrdersOverAmount: e.ordersOverAmount } : {}),
               ...(e.startDate ? { PromotionStartDate: msDate(e.startDate) } : {}),
               ...(e.endDate ? { PromotionEndDate: msDate(e.endDate) } : {}),
               FinalUrls: [e.finalUrl],

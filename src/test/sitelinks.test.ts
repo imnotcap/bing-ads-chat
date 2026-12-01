@@ -14,7 +14,7 @@ const write = (name: string) => {
 };
 
 /** A fake Microsoft: a library of extensions and who they are attached to. */
-function fake(library: { id: string; text: string; finalUrl: string }[], attached: { id: string; level: string; entityId: string }[]) {
+function fake(library: { id: string; text: string; finalUrl: string; kind?: string }[], attached: { id: string; level: string; entityId: string }[]) {
   const demo = new DemoBackend(0);
   const made: NewAdExtension[] = [];
   const calls: string[] = [];
@@ -25,7 +25,7 @@ function fake(library: { id: string; text: string; finalUrl: string }[], attache
       made.push(...ext);
       const ids = ext.map((e) => {
         const id = String(next++);
-        library.push({ id, text: e.kind === 'sitelink' ? e.text : e.item, finalUrl: e.finalUrl });
+        library.push({ id, text: e.kind === 'sitelink' ? e.text : e.item, finalUrl: e.finalUrl, kind: e.kind });
         return id;
       });
       return { ids };
@@ -41,8 +41,8 @@ function fake(library: { id: string; text: string; finalUrl: string }[], attache
       return {};
     },
     listAdExtensionAssociations: async (_a: string, kind: string, level: string, ids: string[]): Promise<AdExtensionAttachment[]> =>
-      kind !== 'sitelink' ? [] : attached.filter((x) => x.level === level && ids.includes(x.entityId)).map((x) => ({ extensionId: x.id, entityId: x.entityId, text: info(x.id).text, finalUrl: info(x.id).finalUrl })),
-    listAdExtensions: async () => library.map((x) => ({ extensionId: x.id, text: x.text, finalUrl: x.finalUrl })),
+      attached.filter((x) => x.level === level && ids.includes(x.entityId) && (info(x.id).kind ?? 'sitelink') === kind).map((x) => ({ extensionId: x.id, entityId: x.entityId, text: info(x.id).text, finalUrl: info(x.id).finalUrl })),
+    listAdExtensions: async (_a: string, kind: string) => library.filter((x) => (x.kind ?? 'sitelink') === kind).map((x) => ({ extensionId: x.id, text: x.text, finalUrl: x.finalUrl })),
   }) as AdsBackend;
   return { backend, made, calls, attached };
 }
@@ -153,5 +153,44 @@ describe('remove_sitelinks', () => {
     const { backend } = fake([{ id: '1', text: 'Tilbud', finalUrl: 'https://a.dk/tilbud' }], [{ id: '1', level: 'Campaign', entityId: '101' }]);
     const tool = write('remove_sitelinks');
     await expect(tool.plan(tool.schema.parse({ campaignId: '101', duplicates: true, reason: 'x' }), ctxOf(backend))).rejects.toThrow(/Ingen dubletter/);
+  });
+});
+
+describe('promotions (Promoveringsaktiv)', () => {
+  beforeEach(() => DemoBackend.reset());
+
+  it('builds a promotion from the sheet row: Kontormøbler, op til 66 %, Dansk, no occasion, 1/12 – 3/1 inclusive', async () => {
+    const { backend, made, calls } = fake([], []);
+    const tool = write('add_sitelinks');
+    const { plan, execute } = await tool.plan(
+      tool.schema.parse({
+        campaignId: '101',
+        promotion: { item: 'Kontormøbler', percentOff: 66, upTo: true, language: 'Dansk', finalUrl: 'https://www.inventarland.dk/tilbud/arets-bedste-tilbud' },
+        startDate: '2099-12-01',
+        endDate: '2100-01-03',
+        reason: 'Årets bedste tilbud',
+      }),
+      ctxOf(backend),
+    );
+    expect(plan!.title).toBe('Promovering · ' + plan!.title.split(' · ')[1]);
+    expect(plan!.changes[0]).toMatchObject({ field: 'Promovering · Hele kampagnen', after: 'Op til 66 % på Kontormøbler → https://www.inventarland.dk/tilbud/arets-bedste-tilbud' });
+    await execute();
+    expect(made).toEqual([
+      { kind: 'promotion', item: 'Kontormøbler', percentOff: 66, amountOff: undefined, upTo: true, code: undefined, occasion: undefined, ordersOverAmount: undefined, finalUrl: 'https://www.inventarland.dk/tilbud/arets-bedste-tilbud', language: 'Danish', currency: 'DKK', startDate: '2099-12-01', endDate: '2100-01-03' },
+    ]);
+    expect(calls).toEqual(['set Campaign 900@101']);
+  });
+
+  it('shows the occasion and "ved køb over" on the card, and refuses an unknown language', async () => {
+    const { backend } = fake([], []);
+    const tool = write('add_sitelinks');
+    const { plan } = await tool.plan(tool.schema.parse({ scope: 'account', promotion: { item: 'Kontorstole', amountOff: 500, ordersOverAmount: 3000, occasion: 'BlackFriday', finalUrl: 'https://a.dk/bf' }, reason: 'x' }), ctxOf(backend));
+    expect(String(plan!.changes[0]!.after)).toBe('500 DKK på Kontorstole ved køb over 3000 DKK · anledning: Black Friday → https://a.dk/bf');
+    await expect(tool.plan(tool.schema.parse({ scope: 'account', promotion: { item: 'X', percentOff: 10, language: 'Klingon', finalUrl: 'https://a.dk' }, reason: 'x' }), ctxOf(backend))).rejects.toThrow(/Sproget "Klingon"/);
+  });
+
+  it('is one per item: two offers may share a page, but the same item is not added twice', () => {
+    expect(sameLink({ text: 'Kontorstole', finalUrl: 'https://a.dk/tilbud' }, { text: 'Borde', finalUrl: 'https://a.dk/tilbud' }, 'promotion')).toBe(false);
+    expect(sameLink({ text: 'Kontormøbler', finalUrl: 'https://a.dk/x' }, { text: 'kontormøbler', finalUrl: 'https://a.dk/y' }, 'promotion')).toBe(true);
   });
 });

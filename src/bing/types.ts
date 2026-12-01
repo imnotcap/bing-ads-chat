@@ -221,6 +221,10 @@ export type NewAdExtension =
       amountOff?: number;
       upTo?: boolean;
       code?: string;
+      /** Microsoft's PromotionOccasion (e.g. "BlackFriday", "Christmas"); none = no occasion. */
+      occasion?: string;
+      /** "Ved køb over …" – in the account's currency. */
+      ordersOverAmount?: number;
       language: string;
       currency: string;
       startDate?: string;
