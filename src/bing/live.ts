@@ -205,6 +205,51 @@ export function listingGroupActionJson(a: PartitionAction): Json {
   };
 }
 
+const extensionSchedule = (e: { startDate?: string; endDate?: string }) =>
+      e.startDate || e.endDate ? { Scheduling: { StartDate: e.startDate ? msDate(e.startDate) : null, EndDate: e.endDate ? msDate(e.endDate) : null, DayTimeRanges: null, UseSearcherTimeZone: false } } : {};
+/**
+ * A new extension as Microsoft's AdExtension object.
+ * - Sitelinks: Description1 and Description2 only together – an empty one fails the whole call.
+ * - Promotions: CurrencyCode only with an amount (MoneyAmountOff or OrdersOverAmount) – with a
+ *   percentage alone Microsoft refuses it (CurrencyCodeSetWithoutMonetaryValue).
+ */
+export const adExtensionJson = (e: NewAdExtension): Json =>
+      e.kind === 'callout'
+        ? { Type: 'CalloutAdExtension', Text: e.text, ...extensionSchedule(e) }
+        : e.kind === 'price'
+          ? {
+              Type: 'PriceAdExtension',
+              Language: e.language,
+              PriceExtensionType: e.type,
+              TableRows: e.rows.map((r) => ({
+                CurrencyCode: e.currency,
+                Header: r.header,
+                Description: r.description,
+                Price: r.price,
+                PriceQualifier: r.qualifier ?? 'None',
+                PriceUnit: r.unit ?? 'None',
+                FinalUrls: [r.finalUrl],
+              })),
+              ...extensionSchedule(e),
+            }
+        : e.kind === 'sitelink'
+          ? { Type: 'SitelinkAdExtension', DisplayText: e.text, ...(e.description1 && e.description2 ? { Description1: e.description1, Description2: e.description2 } : {}), FinalUrls: [e.finalUrl], ...extensionSchedule(e) }
+          : {
+              Type: 'PromotionAdExtension',
+              PromotionItem: e.item,
+              Language: e.language,
+              ...(e.amountOff || e.ordersOverAmount ? { CurrencyCode: e.currency } : {}),
+              DiscountModifier: e.upTo ? 'UpTo' : 'None',
+              ...(e.percentOff ? { PercentOff: e.percentOff } : { MoneyAmountOff: e.amountOff }),
+              ...(e.code ? { PromotionCode: e.code } : {}),
+              ...(e.occasion ? { PromotionOccasion: e.occasion } : {}),
+              ...(e.ordersOverAmount ? { OrdersOverAmount: e.ordersOverAmount } : {}),
+              ...(e.startDate ? { PromotionStartDate: msDate(e.startDate) } : {}),
+              ...(e.endDate ? { PromotionEndDate: msDate(e.endDate) } : {}),
+              FinalUrls: [e.finalUrl],
+              ...extensionSchedule(e),
+            };
+
 const EXTENSION_TYPE: Record<AdExtensionKind, string> = { sitelink: 'SitelinkAdExtension', promotion: 'PromotionAdExtension', callout: 'CalloutAdExtension', price: 'PriceAdExtension' };
 
 /** A sitelink, promotion, callout or price extension from Microsoft's AdExtension object. */
@@ -903,45 +948,7 @@ export class LiveBackend implements AdsBackend {
   /* ------------------------------ sitelinks and promotions ------------------------------ */
 
   async addAdExtensions(accountId: string, extensions: NewAdExtension[]): Promise<MutationResult> {
-    const schedule = (e: { startDate?: string; endDate?: string }) =>
-      e.startDate || e.endDate ? { Scheduling: { StartDate: e.startDate ? msDate(e.startDate) : null, EndDate: e.endDate ? msDate(e.endDate) : null, DayTimeRanges: null, UseSearcherTimeZone: false } } : {};
-    // Microsoft: Description1 and Description2 only together – an empty one fails the whole call.
-    const json = (e: NewAdExtension): Json =>
-      e.kind === 'callout'
-        ? { Type: 'CalloutAdExtension', Text: e.text, ...schedule(e) }
-        : e.kind === 'price'
-          ? {
-              Type: 'PriceAdExtension',
-              Language: e.language,
-              PriceExtensionType: e.type,
-              TableRows: e.rows.map((r) => ({
-                CurrencyCode: e.currency,
-                Header: r.header,
-                Description: r.description,
-                Price: r.price,
-                PriceQualifier: r.qualifier ?? 'None',
-                PriceUnit: r.unit ?? 'None',
-                FinalUrls: [r.finalUrl],
-              })),
-              ...schedule(e),
-            }
-        : e.kind === 'sitelink'
-          ? { Type: 'SitelinkAdExtension', DisplayText: e.text, ...(e.description1 && e.description2 ? { Description1: e.description1, Description2: e.description2 } : {}), FinalUrls: [e.finalUrl], ...schedule(e) }
-          : {
-              Type: 'PromotionAdExtension',
-              PromotionItem: e.item,
-              Language: e.language,
-              CurrencyCode: e.currency,
-              DiscountModifier: e.upTo ? 'UpTo' : 'None',
-              ...(e.percentOff ? { PercentOff: e.percentOff } : { MoneyAmountOff: e.amountOff }),
-              ...(e.code ? { PromotionCode: e.code } : {}),
-              ...(e.occasion ? { PromotionOccasion: e.occasion } : {}),
-              ...(e.ordersOverAmount ? { OrdersOverAmount: e.ordersOverAmount } : {}),
-              ...(e.startDate ? { PromotionStartDate: msDate(e.startDate) } : {}),
-              ...(e.endDate ? { PromotionEndDate: msDate(e.endDate) } : {}),
-              FinalUrls: [e.finalUrl],
-              ...schedule(e),
-            };
+    const json = adExtensionJson;
     // AddAdExtensions takes at most 100 per call; each part keeps its items' positions.
     const ids: string[] = [];
     const failed: ItemError[] = [];

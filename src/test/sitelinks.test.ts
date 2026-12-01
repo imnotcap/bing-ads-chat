@@ -244,3 +244,16 @@ describe('callouts and price extensions', () => {
     await expect(tool.plan(tool.schema.parse({ campaignId: '101', extensions: [{ type: 'Brands', rows: [row('A'), row('a'), row('B')] }], reason: 'x' }), ctxOf(backend))).rejects.toThrow(/samme overskrift/);
   });
 });
+
+describe('what Microsoft gets for a promotion', () => {
+  it('sends no currency with a percentage – only with an amount or "ved køb over"', async () => {
+    const { adExtensionJson } = await import('@/bing/live');
+    const base = { kind: 'promotion' as const, item: 'Tilbud på inventar', upTo: true, finalUrl: 'https://www.inventarland.dk/tilbud', language: 'Danish', currency: 'DKK', startDate: '2026-12-01', endDate: '2027-01-03' };
+    const pct = adExtensionJson({ ...base, percentOff: 66 });
+    expect(pct).toMatchObject({ Type: 'PromotionAdExtension', PercentOff: 66, DiscountModifier: 'UpTo', Language: 'Danish' });
+    expect(pct).not.toHaveProperty('CurrencyCode');
+    expect(pct).not.toHaveProperty('MoneyAmountOff');
+    expect(adExtensionJson({ ...base, amountOff: 500 })).toMatchObject({ MoneyAmountOff: 500, CurrencyCode: 'DKK' });
+    expect(adExtensionJson({ ...base, percentOff: 10, ordersOverAmount: 3000 })).toMatchObject({ PercentOff: 10, OrdersOverAmount: 3000, CurrencyCode: 'DKK' });
+  });
+});
