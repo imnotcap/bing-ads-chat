@@ -6,6 +6,7 @@
  * Based on Inventarland Dashboard's providers (apps/worker/src/providers), which
  * already talk to Google Ads, Meta, Daisycon, Magento and GA4 for Inventarland.
  */
+import { MetaClient, MetaError, type MetaAccount } from './metaAds';
 import { connectorDef, type ConnectorDef, type ConnectorId, type ConnectorStatus, type ConnectorSummary } from '../../src/workspace/connectors';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -284,16 +285,23 @@ export const TESTERS: Record<ConnectorId, Tester> = {
 
   async meta_ads(ctx) {
     const name = 'Meta Ads';
-    const raw = need(ctx.config, 'adAccountId', name);
-    const account = raw.startsWith('act_') ? raw : `act_${digits(raw)}`;
-    const acc = await call<{ name?: string; currency?: string; account_status?: number }>(
-      ctx,
-      name,
-      `https://graph.facebook.com/${ctx.config.apiVersion?.trim() || 'v23.0'}/${account}?fields=name,currency,account_status`,
-      { headers: { Authorization: `Bearer ${need(ctx.secrets, 'accessToken', name)}` } },
+    const client = new MetaClient(
+      { accessToken: need(ctx.secrets, 'accessToken', name), appSecret: ctx.secrets.appSecret, adAccountId: need(ctx.config, 'adAccountId', name), apiVersion: ctx.config.apiVersion },
+      ctx.fetch,
     );
-    if (acc.account_status !== undefined && acc.account_status !== 1) throw new ConnectorError(`${name}: annoncekontoen er ikke aktiv (status ${acc.account_status}).`, 'config');
-    return `${acc.name ?? account}${acc.currency ? ` (${acc.currency})` : ''}`;
+    let acc: MetaAccount;
+    try {
+      acc = await client.readAccount();
+    } catch (e) {
+      if (e instanceof MetaError) throw new ConnectorError(e.message, e.kind === 'auth' ? 'auth' : e.kind === 'invalid' ? 'config' : 'api');
+      throw e;
+    }
+    if (acc.status !== 1) throw new ConnectorError(`${name}: annoncekontoen er ikke aktiv (status ${acc.status}).`, 'config');
+    // Can it change things too (ads_management), or only read?
+    const perms = await client.get<{ data?: { permission?: string; status?: string }[] }>('me/permissions').catch(() => null);
+    const granted = new Set((perms?.data ?? []).filter((p) => p.status === 'granted').map((p) => p.permission));
+    const access = !perms ? '' : granted.has('ads_management') ? ' · læse og ændre' : granted.has('ads_read') ? ' · kun læse (mangler ads_management)' : '';
+    return `${acc.name} (${acc.currency})${access}`;
   },
 
   async linkedin_ads(ctx) {

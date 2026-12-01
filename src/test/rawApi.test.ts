@@ -64,7 +64,7 @@ describe('sitelinks are not changed through the raw API', () => {
     if (t.kind !== 'write') throw new Error('x');
     await expect(
       t.plan(t.schema.parse({ service: 'campaign', method: 'POST', path: 'AdExtensionsAssociations/Set', body: { AccountId: 1000001, AssociationType: 'Campaign', AdExtensionIdToEntityIdAssociations: [{ AdExtensionId: '55', EntityId: '101' }] }, reason: 'x' }), ctx),
-    ).rejects.toThrow(/add_sitelinks og remove_sitelinks/);
+    ).rejects.toThrow(/add_sitelinks, add_callouts, add_price_extension og remove_sitelinks/);
     await expect(
       t.plan(t.schema.parse({ service: 'campaign', method: 'POST', path: 'AdExtensions', body: { AccountId: 1000001, AdExtensions: [{ Type: 'SitelinkAdExtension', DisplayText: 'X', FinalUrls: ['https://a.dk'] }] }, reason: 'x' }), ctx),
     ).rejects.toThrow(/add_sitelinks/);

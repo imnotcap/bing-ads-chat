@@ -25,14 +25,15 @@ export const CONNECTOR_IDS = [
 export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
 /**
- * Archived: other marketing channels (Google Ads, Meta, LinkedIn, Daisycon, Klaviyo). The
+ * Archived: other marketing channels (Google Ads, LinkedIn, Daisycon, Klaviyo). The
  * focus is the Microsoft Advertising assistant, so these are out of sight – not in
  * Indstillinger, not tested at night, not given to the assistant. Nothing is deleted:
  * the code, the ids and any keys already saved stay, and taking an id out of this list
  * brings the connector back. SEO tools (Search Console, GA4, Ahrefs, Serper) and the
- * shop's own data (Magento, PIM) are not archived.
+ * shop's own data (Magento, PIM) are not archived. Meta Ads is back (December 2026): read
+ * and status/budget changes through the Worker (cloudflare/src/metaAds.ts).
  */
-export const ARCHIVED_CONNECTOR_IDS: readonly ConnectorId[] = ['google_ads', 'meta_ads', 'linkedin_ads', 'daisycon', 'klaviyo'];
+export const ARCHIVED_CONNECTOR_IDS: readonly ConnectorId[] = ['google_ads', 'linkedin_ads', 'daisycon', 'klaviyo'];
 export const isArchivedConnector = (id: string) => (ARCHIVED_CONNECTOR_IDS as readonly string[]).includes(id);
 export const ACTIVE_CONNECTOR_IDS: readonly ConnectorId[] = CONNECTOR_IDS.filter((id) => !isArchivedConnector(id));
 
@@ -121,16 +122,34 @@ export const CONNECTORS: ConnectorDef[] = [
   {
     id: 'meta_ads',
     name: 'Meta Ads',
-    description: 'Facebook- og Instagram-annoncer, forbrug og køb',
+    description: 'Facebook- og Instagram-annoncer – forbrug, køb og ROAS, og ændringer via chatten',
     vendor: 'Meta',
     group: 'ads',
     fields: [
-      { key: 'adAccountId', label: 'Annoncekonto-ID', required: true, placeholder: 'act_1234567890' },
-      { key: 'apiVersion', label: 'Graph API-version', placeholder: 'v23.0' },
-      { key: 'accessToken', label: 'System user access token', secret: true, required: true, help: 'Brug et langtidsgyldigt token fra en systembruger i Meta Business Manager.' },
+      { key: 'adAccountId', label: 'Annoncekonto-ID', required: true, placeholder: 'act_1234567890', help: 'Står i Ads Manager øverst (konto-vælgeren) eller i Business-indstillinger → Konti → Annoncekonti.' },
+      {
+        key: 'accessToken',
+        label: 'System user access token',
+        secret: true,
+        required: true,
+        help: 'Et token fra en systembruger i Meta Business – med udløb "Aldrig". Rettigheder: ads_read (læse) og ads_management (pause, aktivere og ændre budget).',
+      },
+      {
+        key: 'appSecret',
+        label: 'App secret (valgfri)',
+        secret: true,
+        help: 'Kun nødvendig, hvis appen har "Kræv app-hemmelighed" slået til (App Dashboard → Indstillinger → Avanceret). Så sendes appsecret_proof med hvert kald.',
+      },
+      { key: 'apiVersion', label: 'Marketing API-version', placeholder: 'tom = v27.0', help: 'Lad feltet stå tomt – appen bruger den aktuelle version.' },
     ],
-    setup: ['Business Manager → Brugere → Systembrugere → opret en systembruger.', 'Tildel annoncekontoen, og generér et token med tilladelsen ads_read.'],
-    docs: 'https://developers.facebook.com/docs/marketing-api/overview/authorization',
+    setup: [
+      'Opret en app på developers.facebook.com (typen "Business"), og tilføj produktet "Marketing API". Til jeres egen annoncekonto er standardadgang nok – der skal ikke søges om app-gennemgang.',
+      'I Meta Business: Indstillinger → Brugere → Systembrugere → Tilføj (rolle: Administrator eller Medarbejder).',
+      'Tildel systembrugeren annoncekontoen (fuld kontrol, hvis assistenten må pause og ændre budgetter – ellers kun visning) og appen.',
+      'Klik "Generér nyt token", vælg appen, udløb "Aldrig", og sæt flueben i ads_read og ads_management (og business_management). Kopiér tokenet herind.',
+      'Indsæt annoncekonto-ID (act_…) og gem – appen tester forbindelsen og viser, om den kan læse og ændre.',
+    ],
+    docs: 'https://developers.facebook.com/docs/marketing-api/get-started/authorization',
   },
   {
     id: 'linkedin_ads',

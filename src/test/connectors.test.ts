@@ -57,7 +57,7 @@ describe('connection tests', () => {
   });
 
   it('Meta: an inactive ad account is reported', async () => {
-    const api = fakeFetch([[/graph\.facebook\.com\/v23\.0\/act_123/, () => ({ body: { name: 'Inventarland', currency: 'DKK', account_status: 2 } })]]);
+    const api = fakeFetch([[/graph\.facebook\.com\/v27\.0\/act_123/, () => ({ body: { name: 'Inventarland', currency: 'DKK', account_status: 2 } })]]);
     const r = await runTest('meta_ads', state({ adAccountId: '123' }, { accessToken: 't' }), api.fn);
     expect(r.ok).toBe(false);
     expect(r.state.status).toBe('error');

@@ -210,8 +210,29 @@ export interface NewAdGroup {
 /** Where a campaign's location targeting applies: people in the place, or also people interested in it (Microsoft's default). */
 export type LocationIntent = 'PeopleIn' | 'PeopleInOrSearchingForOrViewingPages';
 
-/** A sitelink or a promotion (ad extensions), with the days it may show. */
+/** The ad extensions the app manages (Microsoft: Sitelink-, Promotion-, Callout-, PriceAdExtension). */
+export type AdExtensionKind = 'sitelink' | 'promotion' | 'callout' | 'price';
+
+/** Price extension (PriceAdExtension): what the prices are for. */
+export const PRICE_TYPES = ['Brands', 'Events', 'Locations', 'Neighborhoods', 'ProductCategories', 'ProductTiers', 'Services', 'ServiceCategories', 'ServiceTiers'] as const;
+export type PriceType = (typeof PRICE_TYPES)[number];
+export const PRICE_QUALIFIERS = ['None', 'From', 'UpTo', 'Average'] as const;
+export const PRICE_UNITS = ['None', 'PerHour', 'PerDay', 'PerWeek', 'PerMonth', 'PerYear', 'PerNight'] as const;
+
+/** One row of a price extension (3–8 per extension). */
+export interface PriceRow {
+  header: string;
+  description: string;
+  price: number;
+  qualifier?: (typeof PRICE_QUALIFIERS)[number];
+  unit?: (typeof PRICE_UNITS)[number];
+  finalUrl: string;
+}
+
+/** A sitelink, promotion, callout or price extension, with the days it may show. */
 export type NewAdExtension =
+  | { kind: 'callout'; text: string; startDate?: string; endDate?: string }
+  | { kind: 'price'; type: PriceType; language: string; currency: string; rows: PriceRow[]; startDate?: string; endDate?: string }
   | { kind: 'sitelink'; text: string; description1?: string; description2?: string; finalUrl: string; startDate?: string; endDate?: string }
   | {
       kind: 'promotion';
@@ -608,9 +629,9 @@ export interface AdsBackend {
   /** Detaches them again (the extension stays in the library). */
   removeAdExtensionAssociations?(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionReadLevel): Promise<MutationResult>;
   /** The extensions of a kind attached to the account / these campaigns / ad groups. */
-  listAdExtensionAssociations?(accountId: string, kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, entityIds: string[]): Promise<AdExtensionAttachment[]>;
+  listAdExtensionAssociations?(accountId: string, kind: AdExtensionKind, level: ExtensionReadLevel, entityIds: string[]): Promise<AdExtensionAttachment[]>;
   /** Every extension of a kind in the account's library, attached or not. */
-  listAdExtensions?(accountId: string, kind: 'sitelink' | 'promotion'): Promise<AdExtensionInfo[]>;
+  listAdExtensions?(accountId: string, kind: AdExtensionKind): Promise<AdExtensionInfo[]>;
   /** Every product id in the Merchant Center catalogue (lower case) with its title. */
   catalogItems?(accountId: string): Promise<Map<string, { id: string; title: string | null }>>;
   /** The customer's Microsoft Merchant Center stores (for Shopping campaigns). */

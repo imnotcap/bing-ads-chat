@@ -58,6 +58,7 @@ import type {
   NewAdExtension,
   AdExtensionAttachment,
   AdExtensionInfo,
+  AdExtensionKind,
   ExtensionReadLevel,
 } from './types';
 import { extractFirstFile } from './zip';
@@ -204,15 +205,27 @@ export function listingGroupActionJson(a: PartitionAction): Json {
   };
 }
 
-/** A sitelink or promotion from Microsoft's AdExtension object. */
+const EXTENSION_TYPE: Record<AdExtensionKind, string> = { sitelink: 'SitelinkAdExtension', promotion: 'PromotionAdExtension', callout: 'CalloutAdExtension', price: 'PriceAdExtension' };
+
+/** A sitelink, promotion, callout or price extension from Microsoft's AdExtension object. */
 function extensionInfo(e: Json): AdExtensionInfo | null {
   const id = str(e.Id);
   if (!id) return null;
+  const rows = arr<Json>(e.TableRows);
+  if (rows.length) {
+    // A price extension: its type and headers are what makes it this one.
+    return {
+      extensionId: id,
+      text: `${str(e.PriceExtensionType)}: ${rows.map((r) => str(r.Header)).join(', ')}`,
+      ...(arr(rows[0]!.FinalUrls).length ? { finalUrl: str(arr(rows[0]!.FinalUrls)[0]) } : {}),
+      ...(str(e.Status) ? { status: str(e.Status) } : {}),
+    };
+  }
   const urls = arr(e.FinalUrls);
   const sched = (e.Scheduling ?? null) as Json | null;
   return {
     extensionId: id,
-    text: str(e.DisplayText) || str(e.PromotionItem),
+    text: str(e.DisplayText) || str(e.PromotionItem) || str(e.Text),
     ...(str(e.Description1) ? { description1: str(e.Description1) } : {}),
     ...(str(e.Description2) ? { description2: str(e.Description2) } : {}),
     ...(urls.length ? { finalUrl: str(urls[0]) } : str(e.DestinationUrl) ? { finalUrl: str(e.DestinationUrl) } : {}),
@@ -894,7 +907,25 @@ export class LiveBackend implements AdsBackend {
       e.startDate || e.endDate ? { Scheduling: { StartDate: e.startDate ? msDate(e.startDate) : null, EndDate: e.endDate ? msDate(e.endDate) : null, DayTimeRanges: null, UseSearcherTimeZone: false } } : {};
     // Microsoft: Description1 and Description2 only together – an empty one fails the whole call.
     const json = (e: NewAdExtension): Json =>
-        e.kind === 'sitelink'
+      e.kind === 'callout'
+        ? { Type: 'CalloutAdExtension', Text: e.text, ...schedule(e) }
+        : e.kind === 'price'
+          ? {
+              Type: 'PriceAdExtension',
+              Language: e.language,
+              PriceExtensionType: e.type,
+              TableRows: e.rows.map((r) => ({
+                CurrencyCode: e.currency,
+                Header: r.header,
+                Description: r.description,
+                Price: r.price,
+                PriceQualifier: r.qualifier ?? 'None',
+                PriceUnit: r.unit ?? 'None',
+                FinalUrls: [r.finalUrl],
+              })),
+              ...schedule(e),
+            }
+        : e.kind === 'sitelink'
           ? { Type: 'SitelinkAdExtension', DisplayText: e.text, ...(e.description1 && e.description2 ? { Description1: e.description1, Description2: e.description2 } : {}), FinalUrls: [e.finalUrl], ...schedule(e) }
           : {
               Type: 'PromotionAdExtension',
@@ -947,13 +978,13 @@ export class LiveBackend implements AdsBackend {
     return { failed };
   }
 
-  async listAdExtensionAssociations(accountId: string, kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, entityIds: string[]): Promise<AdExtensionAttachment[]> {
+  async listAdExtensionAssociations(accountId: string, kind: AdExtensionKind, level: ExtensionReadLevel, entityIds: string[]): Promise<AdExtensionAttachment[]> {
     const out: AdExtensionAttachment[] = [];
     // At most 100 entities per call.
     for (let start = 0; start < entityIds.length; start += 100) {
       const res = await this.cm<Json>(accountId, 'AdExtensionsAssociations/Query', 'POST', {
         AccountId: Number(accountId),
-        AdExtensionType: kind === 'sitelink' ? 'SitelinkAdExtension' : 'PromotionAdExtension',
+        AdExtensionType: EXTENSION_TYPE[kind],
         AssociationType: level,
         EntityIds: entityIds.slice(start, start + 100).map(Number),
       });
@@ -966,8 +997,8 @@ export class LiveBackend implements AdsBackend {
     return out;
   }
 
-  async listAdExtensions(accountId: string, kind: 'sitelink' | 'promotion'): Promise<AdExtensionInfo[]> {
-    const type = kind === 'sitelink' ? 'SitelinkAdExtension' : 'PromotionAdExtension';
+  async listAdExtensions(accountId: string, kind: AdExtensionKind): Promise<AdExtensionInfo[]> {
+    const type = EXTENSION_TYPE[kind];
     const idsRes = await this.cm<Json>(accountId, 'AdExtensionIds/QueryByAccountId', 'POST', { AccountId: Number(accountId), AdExtensionType: type, AssociationType: null });
     const ids = arr(idsRes.AdExtensionIds).map((v) => str(v)).filter(Boolean);
     const out: AdExtensionInfo[] = [];

@@ -208,7 +208,7 @@ export function DashboardSidebar({ section }: { section: 'dashboard' | 'planning
   const categories = useMemo<Category[]>(() => {
     const nav = (id: string, label: string, icon: LucideIcon, target: View): NavItem => ({ id, label, icon, active: view === target, onSelect: () => go(target) });
     // Each channel folds out to its own pages; open unless folded (its page being open keeps it open).
-    // Google Ads, Meta and LinkedIn are archived: their "Snart" branches are gone from the menu.
+    // Google Ads and LinkedIn are archived: their "Snart" branches are gone from the menu. Meta Ads is back.
     const branch = (id: string, label: string, brand: Brand, children: NavItem[], isSoon = false): NavItem => {
       const key = `branch:${id}`;
       const open = collapsed[key] === undefined ? !isSoon : !collapsed[key];
@@ -262,6 +262,7 @@ export function DashboardSidebar({ section }: { section: 'dashboard' | 'planning
             nav('products', 'Produkter', Package, 'products'),
             nav('targeting', 'Målretning', Crosshair, 'targeting'),
           ]),
+          branch('meta', 'Meta Ads', 'meta', [nav('meta', 'Kampagner', LayoutGrid, 'meta')]),
         ],
       },
     ];

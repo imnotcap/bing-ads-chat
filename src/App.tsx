@@ -18,6 +18,7 @@ import { ProductsPage } from '@/features/products/ProductsPage';
 import { DashboardPage } from '@/features/dashboard/DashboardPage';
 import { DailyPage } from '@/features/dashboard/DailyPage';
 import { TargetingPage } from '@/features/targeting/TargetingPage';
+import { MetaPage } from '@/features/meta/MetaPage';
 import { BoardPage } from '@/features/board/BoardPage';
 import { AuditPage } from '@/features/audit/AuditPage';
 import { AuditSidebar } from '@/features/audit/AuditSidebar';
@@ -200,6 +201,7 @@ function Shell() {
               {view === 'daily' && <DailyPage key="daily" />}
               {view === 'campaigns' && <CampaignsPage key="campaigns" />}
               {view === 'targeting' && <TargetingPage key="targeting" />}
+              {view === 'meta' && <MetaPage key="meta" />}
               {view === 'products' && <ProductsPage key="products" />}
               {view === 'activity' && <ActivityPage key="activity" />}
               {view === 'board' && <BoardPage key="board" />}

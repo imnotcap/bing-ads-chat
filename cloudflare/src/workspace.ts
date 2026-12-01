@@ -74,6 +74,7 @@ import { clearProducts, initProductCache, readProducts, writeProducts } from './
 import { allPurchases, billingState, buyPack, initBilling, recordUsage } from './billing';
 import type { Directory } from './directory';
 import { PLANS, includedUsage, isPlanId } from '../../src/workspace/plans';
+import { MetaClient, MetaError, isMetaBreakdown } from './metaAds';
 import { ConnectorError, daisyconAuthorizeUrl, daisyconExchange, emptyState, mergeInput, pkcePair, runTest, toSummary, type ConnState } from './connectors';
 
 export interface Env {
@@ -225,6 +226,8 @@ export class Workspace extends DurableObject<Env> {
   private adsPending: Promise<string> | null = null;
   private invCache = new Map<string, { at: number; body: string }>();
   private googleToken: { value: string; expiresAt: number; who: string } | null = null;
+  /** Meta reads, kept 5 minutes (metaRoute). */
+  private metaCache = new Map<string, { at: number; body: unknown }>();
   /** The sold-out sheet's rows, read at most every 2 minutes. */
   private stockRows: { at: number; rows: StockRow[] } | null = null;
 
@@ -691,6 +694,11 @@ export class Workspace extends DurableObject<Env> {
         return fail(e.message, 502);
       }
     }
+
+    /* ------------------------------- Meta Ads ------------------------------- */
+    // Read through the workspace's Meta Ads connection (metaAds.ts); the only change allowed is
+    // status and daily budget on one campaign, ad set or ad – after the user's approval in the app.
+    if (path.startsWith('/workspace/meta/')) return this.metaRoute(req, url, path.slice('/workspace/meta/'.length), user);
 
     if (path === '/workspace/google/campaigns' && method === 'GET') {
       const conn = await this.ctx.storage.get<GoogleConnection>('google');
@@ -1191,6 +1199,75 @@ export class Workspace extends DurableObject<Env> {
       }
     })();
     return this.adsPending;
+  }
+
+  /* ------------------------------- Meta Ads ------------------------------- */
+
+  private async metaRoute(req: Request, url: URL, sub: string, user: WorkspaceUser): Promise<Response> {
+    const state = await this.ctx.storage.get<ConnState>('conn:meta_ads');
+    if (isArchivedConnector('meta_ads')) return fail('Meta Ads er arkiveret.', 410);
+    if (!state || state.status === 'not_connected' || !state.secrets.accessToken) return fail('Meta Ads er ikke forbundet – Indstillinger → Forbindelser → Meta Ads.', 409);
+    const client = new MetaClient({ accessToken: state.secrets.accessToken, appSecret: state.secrets.appSecret, adAccountId: state.config.adAccountId ?? '', apiVersion: state.config.apiVersion });
+    const q = url.searchParams;
+    const range = () => {
+      const r = validRange(q.get('from'), q.get('to'));
+      if (!r) throw new MetaError('Ugyldig periode.', 'invalid');
+      return r;
+    };
+    const id = (name: string) => {
+      const v = q.get(name);
+      if (v && !/^\d{5,25}$/.test(v)) throw new MetaError(`Ugyldigt ${name}.`, 'invalid');
+      return v ?? undefined;
+    };
+    // Reads are kept 5 minutes (Meta's rate limits) unless the app asks again with refresh=1.
+    const cached = async (fn: () => Promise<unknown>) => {
+      const key = `${sub}?${[...q].filter(([k]) => k !== 'refresh').sort().map(([k, v]) => `${k}=${v}`).join('&')}`;
+      const hit = this.metaCache.get(key);
+      if (hit && Date.now() - hit.at < 5 * 60_000 && q.get('refresh') !== '1') return json({ ...(hit.body as object), fetchedAt: hit.at });
+      const body = await fn();
+      if (this.metaCache.size > 200) this.metaCache.clear();
+      this.metaCache.set(key, { at: Date.now(), body });
+      return json({ ...(body as object), fetchedAt: Date.now() });
+    };
+    try {
+      if (req.method === 'GET' && sub === 'account') return await cached(async () => ({ account: await client.readAccount() }));
+      if (req.method === 'GET' && (sub === 'campaigns' || sub === 'adsets' || sub === 'ads')) {
+        const level = sub === 'campaigns' ? 'campaign' : sub === 'adsets' ? 'adset' : 'ad';
+        const r = range();
+        const parent = { campaignId: id('campaign'), adsetId: id('adset') };
+        return await cached(async () => ({ account: await client.readAccount(), objects: await client.objects(level, r, parent) }));
+      }
+      if (req.method === 'GET' && sub === 'daily') {
+        const r = range();
+        return await cached(async () => ({ days: await client.daily(r, id('campaign')) }));
+      }
+      if (req.method === 'GET' && sub === 'breakdown') {
+        const by = q.get('by') ?? '';
+        if (!isMetaBreakdown(by)) return fail('Ukendt opdeling.', 400);
+        const r = range();
+        return await cached(async () => ({ rows: await client.breakdown(r, by, id('campaign')) }));
+      }
+      if (req.method === 'GET' && sub === 'object') {
+        const level = q.get('level');
+        if (level !== 'campaign' && level !== 'adset' && level !== 'ad') return fail('Ukendt niveau.', 400);
+        return json({ object: await client.object(id('id') ?? '', level) });
+      }
+      if (req.method === 'POST' && sub === 'update') {
+        const body = (await req.json()) as { id?: string; level?: string; status?: string; dailyBudget?: number };
+        const level = body.level;
+        if (level !== 'campaign' && level !== 'adset' && level !== 'ad') return fail('Ukendt niveau.', 400);
+        if (body.status !== undefined && body.status !== 'ACTIVE' && body.status !== 'PAUSED') return fail('Status kan kun være ACTIVE eller PAUSED.', 400);
+        if (body.dailyBudget !== undefined && !(typeof body.dailyBudget === 'number' && body.dailyBudget > 0)) return fail('Ugyldigt budget.', 400);
+        await client.update(String(body.id ?? ''), level, { status: body.status as 'ACTIVE' | 'PAUSED' | undefined, dailyBudget: body.dailyBudget });
+        this.metaCache.clear();
+        // Read back what Meta now has.
+        return json({ object: await client.object(String(body.id), level), changedBy: user.name });
+      }
+      return fail('Ukendt Meta-forespørgsel.', 404);
+    } catch (e) {
+      if (e instanceof MetaError) return fail(e.message, e.kind === 'invalid' ? 400 : e.kind === 'throttled' ? 429 : 502);
+      throw e;
+    }
   }
 
   /* ------------------------------- data sources ------------------------------- */

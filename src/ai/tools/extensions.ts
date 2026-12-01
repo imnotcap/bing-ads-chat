@@ -9,12 +9,13 @@
  * Every write is an approval card and is read back from Microsoft.
  */
 import { z } from 'zod';
-import type { AdExtensionAttachment, AdExtensionInfo, ExtensionReadLevel, LocationIntent, NewAdExtension } from '@/bing/types';
+import { PRICE_QUALIFIERS, PRICE_TYPES, PRICE_UNITS, type AdExtensionAttachment, type AdExtensionKind, type ExtensionReadLevel, type LocationIntent } from '@/bing/types';
 import type { ChangeLine } from '@/stores/activity';
 import { today } from '@/lib/format';
 import { failedIndexes, readBack, report, verify, type LineCheck } from './checks';
-import { defineRead, defineWrite, getAdGroups, getCampaign, getCampaigns, memo } from './context';
-import { describeLink, findDuplicates, identical, LEVEL_DA, MAX_SITELINKS, normUrl, sameLink, shownLevel } from './sitelinkSets';
+import { defineRead, defineWrite, getAdGroups, getCampaign, getCampaigns, memo, type ToolContext } from './context';
+import { KIND_DA, planAttach, placesOf, type Target } from './extensionPlan';
+import { describeLink, findDuplicates, LEVEL_DA, shownLevel } from './sitelinkSets';
 
 const INTENT_LABEL: Record<LocationIntent, string> = {
   PeopleIn: 'Personer i området (tilstedeværelse)',
@@ -28,8 +29,28 @@ const LANGUAGES: Record<string, string> = { dansk: 'Danish', danish: 'Danish', e
 const OCCASION_DA: Record<string, string> = { BlackFriday: 'Black Friday', CyberMonday: 'Cyber Monday', Christmas: 'jul', NewYears: 'nytår', BoxingDay: '2. juledag', EndOfSeason: 'sæsonudsalg', WinterSale: 'vinterudsalg', SummerSale: 'sommerudsalg', SpringSale: 'forårsudsalg', FallSale: 'efterårsudsalg', ValentinesDay: 'Valentinsdag', MothersDay: 'Mors dag', FathersDay: 'Fars dag', Easter: 'påske', BackToSchool: 'skolestart', Halloween: 'Halloween' };
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-const dk = (iso?: string) => (iso ? iso.split('-').reverse().map((x, i) => (i < 2 ? String(Number(x)) : x)).join('-') : '');
-const span = (a?: string, b?: string) => (a || b ? `${a ? dk(a) : 'nu'} – ${b ? dk(b) : 'ingen slut'}` : 'altid');
+
+const PRICE_TYPE_DA: Record<string, string> = { Brands: 'Mærker', Events: 'Begivenheder', Locations: 'Steder', Neighborhoods: 'Områder', ProductCategories: 'Produktkategorier', ProductTiers: 'Produktniveauer', Services: 'Ydelser', ServiceCategories: 'Ydelseskategorier', ServiceTiers: 'Ydelsesniveauer' };
+
+function checkDates(start?: string, end?: string) {
+  if (end && end < today()) throw new Error('Slutdatoen er passeret.');
+  if (start && end && start > end) throw new Error('Startdatoen ligger efter slutdatoen.');
+}
+
+/** The account, or a campaign and its ad groups – checking the ad group ids. */
+async function targetOf(ctx: ToolContext, scope: 'campaign' | 'account' | undefined, campaignId: string | undefined, adGroupIds: string[]): Promise<Target> {
+  if (!ctx.backend.addAdExtensions) throw new Error('Udvidelser kan kun tilføjes på den rigtige Microsoft-konto.');
+  if (scope === 'account') {
+    if (adGroupIds.length) throw new Error('Udvidelser på kontoen kan ikke samtidig sættes på annoncegrupper – lav to kald.');
+    return { onAccount: true, campaign: null, groupName: new Map() };
+  }
+  if (!campaignId) throw new Error('Angiv kampagnen – eller scope "account" for hele kontoen.');
+  const c = await getCampaign(ctx, campaignId);
+  const groups = await getAdGroups(ctx, c.id);
+  const target: Target = { onAccount: false, campaign: c, groupName: new Map(groups.map((g) => [g.id, g.name])) };
+  for (const id of adGroupIds) if (!target.groupName.has(String(id))) throw new Error(`Annoncegruppe ${id} findes ikke i "${c.name}".`);
+  return target;
+}
 
 export const extensionTools = [
   defineWrite({
@@ -120,24 +141,14 @@ export const extensionTools = [
       }
       const c = onAccount ? null : await getCampaign(ctx, input.campaignId!);
       const groups = c ? await getAdGroups(ctx, c.id) : [];
-      const nameOf = new Map(groups.map((g) => [g.id, g.name]));
+      const target: Target = { onAccount, campaign: c, groupName: new Map(groups.map((g) => [g.id, g.name])) };
       for (const id of [...(input.sitelinks ?? []).flatMap((s) => s.adGroupIds ?? []), ...(input.promotion?.adGroupIds ?? [])])
-        if (!nameOf.has(String(id))) throw new Error(`Annoncegruppe ${id} findes ikke i "${c!.name}".`);
-
-      // Where each item goes.
-      type Place = { level: ExtensionReadLevel; entityId: string; name: string };
-      const placeKey = (p: Place) => `${p.level}:${p.entityId}`;
-      const placesOf = (adGroupIds?: string[]): Place[] =>
-        onAccount
-          ? [{ level: 'Account', entityId: ctx.accountId, name: 'kontoen' }]
-          : adGroupIds?.length
-            ? adGroupIds.map((id) => ({ level: 'AdGroup' as const, entityId: String(id), name: `annoncegruppen "${nameOf.get(String(id))}"` }))
-            : [{ level: 'Campaign', entityId: c!.id, name: `kampagnen "${c!.name}"` }];
+        if (!target.groupName.has(String(id))) throw new Error(`Annoncegruppe ${id} findes ikke i "${c!.name}".`);
 
       const wanted = [
         ...(input.sitelinks ?? []).map((s) => ({
           ext: { kind: 'sitelink' as const, text: s.text, description1: s.description1, description2: s.description2, finalUrl: s.finalUrl, startDate: input.startDate, endDate: input.endDate },
-          places: placesOf(s.adGroupIds),
+          places: placesOf(ctx, target, s.adGroupIds),
         })),
         ...(input.promotion
           ? [
@@ -157,164 +168,117 @@ export const extensionTools = [
                   startDate: input.startDate,
                   endDate: input.endDate,
                 },
-                places: placesOf(input.promotion.adGroupIds),
+                places: placesOf(ctx, target, input.promotion.adGroupIds),
               },
             ]
           : []),
       ];
-      const textOf = (e: NewAdExtension) => (e.kind === 'sitelink' ? e.text : e.item);
+      return planAttach(ctx, {
+        target,
+        wanted,
+        title: `${[input.sitelinks?.length ? 'Sitelinks' : '', input.promotion ? 'promovering' : ''].filter(Boolean).join(' og ').replace(/^p/, 'P')} · ${c ? c.name : 'hele kontoen'}`,
+        reason: input.reason,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        describe: (e) =>
+          e.kind === 'sitelink'
+            ? `${e.text}${e.description1 ? ` – ${e.description1} / ${e.description2}` : ''} → ${e.finalUrl}`
+            : e.kind === 'promotion'
+              ? `${e.upTo ? 'Op til ' : ''}${e.percentOff ? `${e.percentOff} %` : `${e.amountOff} ${ctx.currency}`} på ${e.item}${e.ordersOverAmount ? ` ved køb over ${e.ordersOverAmount} ${ctx.currency}` : ''}${e.code ? ` (kode ${e.code})` : ''}${e.occasion ? ` · anledning: ${OCCASION_DA[e.occasion] ?? e.occasion}` : ''}${e.language !== 'Danish' ? ` · sprog: ${e.language}` : ''} → ${e.finalUrl}`
+              : '',
+      });
+    },
+  }),
 
-      // What is there now – on every place involved, and on the levels above (what they show today).
-      const read = async (kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, ids: string[]) => (ids.length ? b.listAdExtensionAssociations!(ctx.accountId, kind, level, ids) : []);
-      const existing = new Map<string, AdExtensionAttachment[]>();
-      const above = { account: 0, campaign: 0 };
-      try {
-        for (const kind of ['sitelink', 'promotion'] as const) {
-          const ps = [...new Map(wanted.filter((w) => w.ext.kind === kind).flatMap((w) => w.places).map((p) => [placeKey(p), p])).values()];
-          if (!ps.length && kind === 'promotion') continue;
-          for (const level of ['Account', 'Campaign', 'AdGroup'] as const) {
-            const ids = ps.filter((p) => p.level === level).map((p) => p.entityId);
-            for (const a of await read(kind, level, ids)) existing.set(`${kind}|${level}:${a.entityId}`, [...(existing.get(`${kind}|${level}:${a.entityId}`) ?? []), a]);
-          }
-          if (kind === 'sitelink' && !onAccount) {
-            above.account = (await read('sitelink', 'Account', [ctx.accountId])).length;
-            above.campaign = existing.get(`sitelink|Campaign:${c!.id}`)?.length ?? (await read('sitelink', 'Campaign', [c!.id])).length;
-          }
-        }
-      } catch (e) {
-        throw new Error(`De eksisterende sitelinks kunne ikke læses, så der kan ikke tjekkes for dubletter – intet er sendt. (${e instanceof Error ? e.message : String(e)})`);
-      }
+  defineWrite({
+    name: 'add_callouts',
+    kind: 'write',
+    description:
+      'Add callouts (short selling points without a link, e.g. "Fri fragt over 499 kr", "30 dages returret", "Dansk kundeservice") to the account, a campaign or some of its ad groups – with the days they may show. Microsoft: max 25 characters each, different from the ad text; at least 2 per place before any show, 2–4 shown per ad, at most 20 per place. The most specific level wins (an ad group\'s own callouts replace the campaign\'s, the campaign\'s replace the account\'s). ALWAYS checks for duplicates first (same text already on that place is skipped) and reuses an identical callout from the library. Read back from Microsoft.',
+    schema: z.object({
+      scope: z.enum(['campaign', 'account']).optional().describe('account = on the account itself. Default campaign.'),
+      campaignId: z.string().optional().describe('Required unless scope is account.'),
+      callouts: z.array(z.object({ text: z.string().min(1).max(25), adGroupIds: z.array(z.string()).max(100).optional().describe('Attach to these ad groups (empty: the campaign).') })).min(1).max(100),
+      startDate: isoDate.optional(),
+      endDate: isoDate.optional(),
+      reason: z.string().describe('Why, in Danish – shown on the approval card.'),
+    }),
+    label: (i) => `Tilføjer ${i.callouts?.length ?? 0} callouts${i.scope === 'account' ? ' på kontoen' : ''}`,
+    async plan(input, ctx) {
+      const target = await targetOf(ctx, input.scope, input.campaignId, input.callouts.flatMap((x) => x.adGroupIds ?? []));
+      checkDates(input.startDate, input.endDate);
+      return planAttach(ctx, {
+        target,
+        wanted: input.callouts.map((x) => ({ ext: { kind: 'callout' as const, text: x.text.trim(), startDate: input.startDate, endDate: input.endDate }, places: placesOf(ctx, target, x.adGroupIds) })),
+        title: `Callouts · ${target.campaign ? target.campaign.name : 'hele kontoen'}`,
+        reason: input.reason,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        describe: (e) => (e.kind === 'callout' ? e.text : ''),
+      });
+    },
+  }),
 
-      // Skip what is already there (same page or same text), and repeats within the request.
-      const skipped: string[] = [];
-      const planned = new Map<string, { text: string; finalUrl?: string }[]>();
-      const items: { ext: NewAdExtension; places: Place[]; reuseId?: string }[] = [];
-      for (const w of wanted) {
-        const link = { text: textOf(w.ext), finalUrl: w.ext.finalUrl };
-        const keep: Place[] = [];
-        for (const p of w.places) {
-          const key = `${w.ext.kind}|${placeKey(p)}`;
-          const there = (existing.get(key) ?? []).find((x) => sameLink(x, link, w.ext.kind));
-          if (there) skipped.push(`"${link.text}" – ${p.name} har allerede ${w.ext.kind === 'promotion' ? 'en promovering for samme vare' : normUrl(there.finalUrl) === normUrl(link.finalUrl) ? 'et link til samme side' : 'et link med samme tekst'}: ${describeLink(there)}`);
-          else if ((planned.get(key) ?? []).some((x) => sameLink(x, link, w.ext.kind))) skipped.push(`"${link.text}" – står flere gange til ${p.name} (samme side eller tekst)`);
-          else {
-            keep.push(p);
-            planned.set(key, [...(planned.get(key) ?? []), link]);
-          }
-        }
-        if (keep.length) items.push({ ext: w.ext, places: keep });
-      }
-      if (!items.length) throw new Error(`Intet at tilføje – alt findes allerede: ${skipped.join(' · ')}`);
-      // Microsoft: at most 20 sitelinks (and 20 promotions) per account, campaign or ad group.
-      for (const [key, list] of planned) {
-        const kind = key.split('|')[0]!;
-        const now = existing.get(key)?.length ?? 0;
-        if (now + list.length > MAX_SITELINKS) {
-          const p = items.flatMap((i) => i.places).find((x) => key.endsWith(`|${placeKey(x)}`));
-          throw new Error(`Microsoft tillader højst ${MAX_SITELINKS} ${kind === 'sitelink' ? 'sitelinks' : 'promoveringer'} pr. konto, kampagne eller annoncegruppe – ${p?.name ?? 'stedet'} har ${now} og ville få ${list.length} til.`);
-        }
-      }
-
-      // Reuse an identical extension from the library instead of creating it again (only without own dates).
-      if (!input.startDate && !input.endDate) {
-        const library = new Map<string, AdExtensionInfo[]>();
-        for (const kind of ['sitelink', 'promotion'] as const) {
-          if (!items.some((i) => i.ext.kind === kind)) continue;
-          const lib = b.listAdExtensions ? await b.listAdExtensions(ctx.accountId, kind).catch(() => []) : [];
-          library.set(kind, [...lib, ...[...existing].filter(([k]) => k.startsWith(`${kind}|`)).flatMap(([, v]) => v)]);
-        }
-        for (const it of items) {
-          if (it.ext.kind !== 'sitelink') continue;
-          const want = { text: it.ext.text, description1: it.ext.description1, description2: it.ext.description2, finalUrl: it.ext.finalUrl };
-          const same = (library.get('sitelink') ?? []).filter((x) => !x.scheduled && !/disapproved|deleted/i.test(x.status ?? '') && identical(x, want)).sort((a, z) => Number(a.extensionId) - Number(z.extensionId))[0];
-          if (same) it.reuseId = same.extensionId;
-        }
-      }
-
-      const where = (it: (typeof items)[number]) => it.places.map((p) => (p.level === 'AdGroup' ? nameOf.get(p.entityId) : p.level === 'Account' ? 'Hele kontoen' : 'Hele kampagnen')).join(', ');
-      const lines: ChangeLine[] = items.map((it) => ({
-        entity: LEVEL_DA[it.places[0]!.level],
-        field: `${it.ext.kind === 'sitelink' ? 'Sitelink' : 'Promovering'} · ${where(it)}`,
-        after:
-          (it.ext.kind === 'sitelink'
-            ? `${it.ext.text}${it.ext.description1 ? ` – ${it.ext.description1} / ${it.ext.description2}` : ''} → ${it.ext.finalUrl}`
-            : `${it.ext.upTo ? 'Op til ' : ''}${it.ext.percentOff ? `${it.ext.percentOff} %` : `${it.ext.amountOff} ${ctx.currency}`} på ${it.ext.item}${it.ext.ordersOverAmount ? ` ved køb over ${it.ext.ordersOverAmount} ${ctx.currency}` : ''}${it.ext.code ? ` (kode ${it.ext.code})` : ''}${it.ext.occasion ? ` · anledning: ${OCCASION_DA[it.ext.occasion] ?? it.ext.occasion}` : ''}${it.ext.language !== 'Danish' ? ` · sprog: ${it.ext.language}` : ''} → ${it.ext.finalUrl}`) + (it.reuseId ? ' (genbruger det eksisterende fra biblioteket)' : ''),
-        cells: { group: where(it) },
-      }));
-
-      // What changes in what is shown: the most specific level wins.
-      const notes = [`Vises ${span(input.startDate, input.endDate)}. Microsoft gennemgår nye udvidelser, før de vises.`];
-      if (skipped.length) notes.push(`Springes over (dubletter): ${skipped.join(' · ')}`);
-      if (onAccount) notes.push('Kontoens sitelinks vises kun i kampagner og annoncegrupper, der ikke har deres egne.');
-      else {
-        const campaignGetsFirst = items.some((i) => i.ext.kind === 'sitelink' && i.places.some((p) => p.level === 'Campaign')) && !above.campaign;
-        if (campaignGetsFirst && above.account) notes.push(`"${c!.name}" viser i dag kontoens ${above.account} sitelinks. Når kampagnen får sine egne, vises kun kampagnens.`);
-        const firstInGroups = [...new Set(items.filter((i) => i.ext.kind === 'sitelink').flatMap((i) => i.places).filter((p) => p.level === 'AdGroup' && !existing.get(`sitelink|AdGroup:${p.entityId}`)?.length).map((p) => p.entityId))];
-        if (firstInGroups.length && (above.campaign || above.account))
-          notes.push(`${firstInGroups.map((id) => nameOf.get(id)).join(', ')} viser i dag ${above.campaign ? `kampagnens ${above.campaign}` : `kontoens ${above.account}`} sitelinks. Med egne sitelinks vises kun annoncegruppens.`);
-      }
-
-      return {
-        plan: {
-          kind: 'create',
-          title: `${[input.sitelinks?.length ? 'Sitelinks' : '', input.promotion ? 'promovering' : ''].filter(Boolean).join(' og ').replace(/^p/, 'P')} · ${c ? c.name : 'hele kontoen'}`,
-          reason: input.reason,
-          changes: lines,
-          dailyBudgetDelta: 0,
-          increasesSpend: false,
-          campaignIds: c ? [c.id] : [],
-          notes,
-        },
-        execute: async () => {
-          const toCreate = items.map((it, i) => ({ it, i })).filter(({ it }) => !it.reuseId);
-          const created = toCreate.length ? await b.addAdExtensions!(ctx.accountId, toCreate.map(({ it }) => it.ext)) : { ids: [], failed: [] };
-          const ids: (string | null)[] = items.map((it) => it.reuseId ?? null);
-          const failedAt = new Set((created.failed ?? []).map((f) => f.index));
-          let k = 0;
-          toCreate.forEach(({ i }, n) => (ids[i] = failedAt.has(n) ? null : (created.ids?.[k++] ?? null)));
-          const createFailed = { failed: (created.failed ?? []).map((f) => ({ ...f, index: f.index === null ? null : toCreate[f.index]!.i })) };
-
-          // Attach: per level, each extension to its places.
-          const pairs: Record<ExtensionReadLevel, { extensionId: string; entityId: string }[]> = { Account: [], Campaign: [], AdGroup: [] };
-          items.forEach((it, i) => {
-            const id = ids[i];
-            if (id) for (const p of it.places) pairs[p.level].push({ extensionId: id, entityId: p.entityId });
-          });
-          const attachErrors: string[] = [];
-          for (const level of ['Account', 'Campaign', 'AdGroup'] as const) {
-            if (!pairs[level].length) continue;
-            const r = await b.associateAdExtensions!(ctx.accountId, pairs[level], level).catch((e: unknown) => ({ failed: [{ index: null, message: e instanceof Error ? e.message : String(e) }] }));
-            attachErrors.push(...(r.failed ?? []).map((f) => f.message));
-          }
-          // Read back what is attached where.
-          type State = Map<string, Set<string>>;
-          const readState = async (): Promise<State> => {
-            const out: State = new Map();
-            for (const kind of ['sitelink', 'promotion'] as const)
-              for (const level of ['Account', 'Campaign', 'AdGroup'] as const) {
-                const entities = [...new Set(items.filter((it) => it.ext.kind === kind).flatMap((it) => it.places).filter((p) => p.level === level).map((p) => p.entityId))];
-                for (const a of await read(kind, level, entities).catch(() => [])) out.set(a.extensionId, (out.get(a.extensionId) ?? new Set()).add(`${level}:${a.entityId}`));
-              }
-            return out;
-          };
-          const checks: LineCheck<State>[] = items.map((it, i) => ({
-            line: lines[i]!,
-            index: i,
-            verify: (s) => {
-              const id = ids[i];
-              if (!id) return 'ikke oprettet';
-              const at = s.get(id) ?? new Set<string>();
-              const missing = it.places.filter((p) => !at.has(placeKey(p)));
-              return missing.length ? `ikke tilknyttet ${missing.map((m) => m.name).join(', ')}` : null;
-            },
-          }));
-          const state = await readBack(readState, checks, failedIndexes(createFailed));
-          return report(verify(checks, createFailed, state), {
-            noun: ['udvidelse', 'udvidelser'],
-            warnings: [...(skipped.length ? [`Sprunget over, fordi de findes i forvejen: ${skipped.join(' · ')}`] : []), ...attachErrors.map((e) => `Tilknytning: ${e}`), 'Nye sitelinks og promoveringer afventer Microsofts godkendelse, før de vises.'],
-          });
-        },
-      };
+  defineWrite({
+    name: 'add_price_extension',
+    kind: 'write',
+    description:
+      'Add a price extension (prisudvidelse: a row of 3–8 cards with a header, a short description, a price and a link, e.g. type ProductCategories: "Kontorstole – fra 1.499 kr", "Hæve-sænkeborde – fra 2.999 kr") to the account, a campaign or some of its ad groups. Microsoft: 3–8 rows, header and description max 25 characters each, the header must fit the type; qualifier From ("fra"), UpTo ("op til"), Average ("gns.") or None; unit (PerHour … PerYear) or None; at most 20 price extensions per place. Several price extensions can be added in one call. ALWAYS checks for duplicates first (same type and headers already on that place is skipped). Read back from Microsoft.',
+    schema: z.object({
+      scope: z.enum(['campaign', 'account']).optional().describe('account = on the account itself. Default campaign.'),
+      campaignId: z.string().optional().describe('Required unless scope is account.'),
+      extensions: z
+        .array(
+          z.object({
+            type: z.enum(PRICE_TYPES).describe('ProductCategories for product groups (kontorstole, borde …), Brands for brands, Services/ServiceCategories for services.'),
+            language: z.string().optional().describe('Default Danish.'),
+            rows: z
+              .array(
+                z.object({
+                  header: z.string().min(1).max(25),
+                  description: z.string().min(1).max(25),
+                  price: z.number().nonnegative(),
+                  qualifier: z.enum(PRICE_QUALIFIERS).optional().describe('From = "fra" (default None).'),
+                  unit: z.enum(PRICE_UNITS).optional(),
+                  finalUrl: z.string().url(),
+                }),
+              )
+              .min(3)
+              .max(8),
+            adGroupIds: z.array(z.string()).max(100).optional().describe('Attach to these ad groups (empty: the campaign).'),
+          }),
+        )
+        .min(1)
+        .max(20),
+      startDate: isoDate.optional(),
+      endDate: isoDate.optional(),
+      reason: z.string().describe('Why, in Danish – shown on the approval card.'),
+    }),
+    label: (i) => `Tilføjer ${i.extensions?.length === 1 ? 'en prisudvidelse' : `${i.extensions?.length ?? 0} prisudvidelser`}${i.scope === 'account' ? ' på kontoen' : ''}`,
+    async plan(input, ctx) {
+      const target = await targetOf(ctx, input.scope, input.campaignId, input.extensions.flatMap((x) => x.adGroupIds ?? []));
+      checkDates(input.startDate, input.endDate);
+      const wanted = input.extensions.map((x) => {
+        const language = x.language ? LANGUAGES[x.language.trim().toLowerCase()] : 'Danish';
+        if (!language) throw new Error(`Sproget "${x.language}" kendes ikke – brug fx Dansk eller Engelsk.`);
+        const headers = x.rows.map((r) => r.header.trim().toLowerCase());
+        if (new Set(headers).size !== headers.length) throw new Error(`To rækker i prisudvidelsen har samme overskrift (${x.rows.map((r) => r.header).join(', ')}) – Microsoft kræver forskellige.`);
+        return { ext: { kind: 'price' as const, type: x.type, language, currency: ctx.currency, rows: x.rows, startDate: input.startDate, endDate: input.endDate }, places: placesOf(ctx, target, x.adGroupIds) };
+      });
+      const q = { None: '', From: 'fra ', UpTo: 'op til ', Average: 'gns. ' } as const;
+      const u = { None: '', PerHour: ' pr. time', PerDay: ' pr. dag', PerWeek: ' pr. uge', PerMonth: ' pr. md.', PerYear: ' pr. år', PerNight: ' pr. nat' } as const;
+      return planAttach(ctx, {
+        target,
+        wanted,
+        title: `${wanted.length === 1 ? 'Prisudvidelse' : 'Prisudvidelser'} · ${target.campaign ? target.campaign.name : 'hele kontoen'}`,
+        reason: input.reason,
+        startDate: input.startDate,
+        endDate: input.endDate,
+        describe: (e) =>
+          e.kind === 'price'
+            ? `${PRICE_TYPE_DA[e.type]}: ${e.rows.map((r) => `${r.header} – ${q[r.qualifier ?? 'None']}${r.price.toLocaleString('da-DK')} ${e.currency}${u[r.unit ?? 'None']} (${r.description})`).join(' · ')}`
+            : '',
+      });
     },
   }),
 
@@ -322,10 +286,10 @@ export const extensionTools = [
     name: 'remove_sitelinks',
     kind: 'write',
     description:
-      'Take sitelinks (or promotions) off the account, a campaign or ad groups – the extension stays in the library and nothing else changes. Either list them (extensionId and where, from list_sitelinks) or set duplicates: true to remove every duplicate (same page or same text on the same account/campaign/ad group – the oldest is kept). Without campaignId, duplicates covers the account and every campaign; with it, the campaign and its ad groups. Read back from Microsoft.',
+      'Take sitelinks, promotions, callouts or price extensions (kind) off the account, a campaign or ad groups – the extension stays in the library and nothing else changes. Either list them (extensionId and where, from list_sitelinks) or set duplicates: true to remove every duplicate (sitelinks: same page or same text; promotions: same item; callouts: same text; price extensions: same type and headers – on the same account/campaign/ad group; the oldest is kept). Without campaignId, duplicates covers the account and every campaign; with it, the campaign and its ad groups. Read back from Microsoft.',
     schema: z.object({
       campaignId: z.string().optional(),
-      kind: z.enum(['sitelink', 'promotion']).optional().describe('Default sitelink.'),
+      kind: z.enum(['sitelink', 'promotion', 'callout', 'price']).optional().describe('Default sitelink.'),
       duplicates: z.boolean().optional(),
       remove: z
         .array(z.object({ extensionId: z.string(), from: z.enum(['account', 'campaign', 'adGroup']), adGroupId: z.string().optional().describe('With from adGroup.') }))
@@ -333,7 +297,7 @@ export const extensionTools = [
         .optional(),
       reason: z.string().describe('Why, in Danish – shown on the approval card.'),
     }),
-    label: (i) => (i.duplicates ? 'Fjerner dublerede sitelinks' : `Fjerner ${i.remove?.length ?? 0} sitelinks`),
+    label: (i) => (i.duplicates ? `Fjerner dublerede ${KIND_DA[i.kind ?? 'sitelink'].many}` : `Fjerner ${i.remove?.length ?? 0} ${KIND_DA[i.kind ?? 'sitelink'].many}`),
     async plan(input, ctx) {
       const b = ctx.backend;
       if (!b.removeAdExtensionAssociations || !b.listAdExtensionAssociations) throw new Error('Sitelinks kan kun fjernes på den rigtige Microsoft-konto.');
@@ -367,7 +331,7 @@ export const extensionTools = [
         if (level === 'AdGroup' && !r.adGroupId) throw new Error(`Angiv annoncegruppen for sitelink ${r.extensionId}.`);
         const entityId = level === 'Account' ? ctx.accountId : level === 'Campaign' ? c!.id : String(r.adGroupId);
         const item = (now.get(level) ?? []).find((x) => x.extensionId === String(r.extensionId) && x.entityId === entityId);
-        if (!item) throw new Error(`Sitelink ${r.extensionId} sidder ikke på ${placeName(level, entityId)} – læs listen igen med list_sitelinks.`);
+        if (!item) throw new Error(`${KIND_DA[kind].one} ${r.extensionId} sidder ikke på ${placeName(level, entityId)} – læs listen igen med list_sitelinks.`);
         if (!removals.some((x) => x.level === level && x.item.extensionId === item.extensionId && x.item.entityId === item.entityId)) removals.push({ level, item, why: '' });
       }
       if (!removals.length) throw new Error(input.duplicates ? `Ingen dubletter fundet${c ? ` i "${c.name}"` : ' på kontoen eller i kampagnerne'} – intet at fjerne.` : 'Intet at fjerne.');
@@ -375,7 +339,7 @@ export const extensionTools = [
       const lines: ChangeLine[] = removals.map((r) => ({
         entity: LEVEL_DA[r.level],
         entityId: r.item.entityId,
-        field: `${kind === 'sitelink' ? 'Sitelink' : 'Promovering'} · ${placeName(r.level, r.item.entityId)}`,
+        field: `${KIND_DA[kind].one} · ${placeName(r.level, r.item.entityId)}`,
         before: `${describeLink(r.item)}${r.why ? ` – ${r.why}` : ''}`,
         after: 'Fjernet',
       }));
@@ -384,11 +348,11 @@ export const extensionTools = [
         const [level, id] = k.split('|') as [ExtensionReadLevel, string];
         return left(level, id) === 0;
       });
-      const notes = ['Sitelinket bliver i biblioteket og kan sættes på igen – kun tilknytningen fjernes.'];
-      if (emptied.length) notes.push(`${emptied.map((k) => placeName(k.split('|')[0] as ExtensionReadLevel, k.split('|')[1]!)).join(', ')} har derefter ingen egne – så vises sitelinks fra niveauet over (kampagne eller konto), hvis der er nogen.`);
+      const notes = ['Udvidelsen bliver i biblioteket og kan sættes på igen – kun tilknytningen fjernes.'];
+      if (emptied.length) notes.push(`${emptied.map((k) => placeName(k.split('|')[0] as ExtensionReadLevel, k.split('|')[1]!)).join(', ')} har derefter ingen egne – så vises ${KIND_DA[kind].many} fra niveauet over (kampagne eller konto), hvis der er nogen.`);
 
       return {
-        plan: { kind: 'delete', title: `Fjern ${removals.length} ${kind === 'sitelink' ? 'sitelinks' : 'promoveringer'} · ${c ? c.name : 'kontoen'}`, reason: input.reason, changes: lines, dailyBudgetDelta: 0, increasesSpend: false, campaignIds: c ? [c.id] : [], notes },
+        plan: { kind: 'delete', title: `Fjern ${removals.length} ${KIND_DA[kind].many} · ${c ? c.name : 'kontoen'}`, reason: input.reason, changes: lines, dailyBudgetDelta: 0, increasesSpend: false, campaignIds: c ? [c.id] : [], notes },
         execute: async () => {
           const failed: { index: number | null; message: string }[] = [];
           for (const level of ['Account', 'Campaign', 'AdGroup'] as const) {
@@ -411,7 +375,7 @@ export const extensionTools = [
           const checks: LineCheck<State>[] = removals.map((r, i) => ({ line: lines[i]!, index: i, verify: (s) => (s.has(`${r.level}|${r.item.extensionId}|${r.item.entityId}`) ? 'sidder der stadig' : null) }));
           const res = { failed };
           const state = await readBack(readState, checks, failedIndexes(res));
-          return report(verify(checks, res, state), { noun: ['sitelink fjernet', 'sitelinks fjernet'] });
+          return report(verify(checks, res, state), { noun: [`${KIND_DA[kind].one.toLowerCase()} fjernet`, `${KIND_DA[kind].many} fjernet`] });
         },
       };
     },
@@ -453,7 +417,7 @@ export const extensionTools = [
     name: 'list_sitelinks',
     kind: 'read',
     description:
-      'The sitelinks (and promotions) on the account, a campaign and its ad groups – with extension ids, text, descriptions and page, which level each ad group actually shows (Microsoft uses the most specific: ad group > campaign > account), and duplicates (same page or same text on the same place). Without campaignId: the account\'s own and every campaign\'s, with duplicates – use it to find duplicates across the account. Use it before add_sitelinks / remove_sitelinks.',
+      'The sitelinks, promotions, callouts and price extensions on the account, a campaign and its ad groups – with extension ids, text, descriptions and page, which level each ad group actually shows (Microsoft uses the most specific: ad group > campaign > account), and duplicates (same page or same text on the same place). Without campaignId: the account\'s own and every campaign\'s, with duplicates – use it to find duplicates across the account. Use it before add_sitelinks / add_callouts / add_price_extension / remove_sitelinks.',
     schema: z.object({ campaignId: z.string().optional().describe('Omit for the whole account (account level and every campaign, not ad groups).') }),
     label: (i) => (i.campaignId ? 'Henter sitelinks' : 'Henter sitelinks for hele kontoen'),
     async run(input, ctx) {
@@ -464,12 +428,12 @@ export const extensionTools = [
       const groups = c ? await getAdGroups(ctx, c.id) : [];
       const groupName = new Map(groups.map((g) => [g.id, g.name]));
       const campaignName = new Map(campaigns.map((x) => [x.id, x.name]));
-      const read = async (kind: 'sitelink' | 'promotion') => ({
+      const read = async (kind: AdExtensionKind) => ({
         account: await b.listAdExtensionAssociations!(ctx.accountId, kind, 'Account', [ctx.accountId]),
         campaign: campaigns.length ? await b.listAdExtensionAssociations!(ctx.accountId, kind, 'Campaign', campaigns.map((x) => x.id)) : [],
         adGroups: groups.length ? await b.listAdExtensionAssociations!(ctx.accountId, kind, 'AdGroup', groups.map((g) => g.id)) : [],
       });
-      const [sl, pr] = await Promise.all([read('sitelink'), read('promotion')]);
+      const [sl, pr, co, px] = await Promise.all([read('sitelink'), read('promotion'), read('callout'), read('price')]);
       const show = (x: AdExtensionAttachment) => ({
         extensionId: x.extensionId,
         text: x.text,
@@ -477,20 +441,20 @@ export const extensionTools = [
         ...(x.finalUrl ? { url: x.finalUrl } : {}),
         ...(x.status ? { status: x.status } : {}),
       });
-      const dupes = (level: ExtensionReadLevel, list: AdExtensionAttachment[], kind: 'sitelink' | 'promotion' = 'sitelink') =>
+      const dupes = (level: ExtensionReadLevel, list: AdExtensionAttachment[], kind: AdExtensionKind = 'sitelink') =>
         findDuplicates(list, kind).map((d) => ({
           kind,
           where: level === 'Account' ? 'Konto' : level === 'Campaign' ? `Kampagne: ${campaignName.get(d.entityId) ?? d.entityId}` : `Annoncegruppe: ${groupName.get(d.entityId) ?? d.entityId}`,
           keep: show(d.keep),
           duplicates: d.remove.map(show),
         }));
-      const duplicates = [...dupes('Account', sl.account), ...dupes('Campaign', sl.campaign), ...dupes('AdGroup', sl.adGroups), ...dupes('Account', pr.account, 'promotion'), ...dupes('Campaign', pr.campaign, 'promotion'), ...dupes('AdGroup', pr.adGroups, 'promotion')];
+      const duplicates = [...dupes('Account', sl.account), ...dupes('Campaign', sl.campaign), ...dupes('AdGroup', sl.adGroups), ...dupes('Account', pr.account, 'promotion'), ...dupes('Campaign', pr.campaign, 'promotion'), ...dupes('AdGroup', pr.adGroups, 'promotion'), ...(['callout', 'price'] as const).flatMap((k) => { const r = k === 'callout' ? co : px; return [...dupes('Account', r.account, k), ...dupes('Campaign', r.campaign, k), ...dupes('AdGroup', r.adGroups, k)]; })];
       const count = (list: AdExtensionAttachment[], id: string) => list.filter((x) => x.entityId === id).length;
       const dupNote = duplicates.length ? ` · ${duplicates.reduce((n, d) => n + d.duplicates.length, 0)} dubletter` : '';
       if (!c) {
         return {
           result: {
-            account: { sitelinks: sl.account.map(show), promotions: pr.account.map(show) },
+            account: { sitelinks: sl.account.map(show), promotions: pr.account.map(show), callouts: co.account.map(show), priceExtensions: px.account.map(show) },
             campaigns: campaigns.map((x) => ({
               campaign: x.name,
               campaignId: x.id,
@@ -498,6 +462,8 @@ export const extensionTools = [
               shows: count(sl.campaign, x.id) ? 'its own (or its ad groups\' own)' : sl.account.length ? 'the account\'s (unless its ad groups have their own)' : 'none at campaign/account level',
               sitelinks: sl.campaign.filter((s) => s.entityId === x.id).map(show),
               promotions: pr.campaign.filter((s) => s.entityId === x.id).map(show),
+              callouts: co.campaign.filter((s) => s.entityId === x.id).map(show),
+              priceExtensions: px.campaign.filter((s) => s.entityId === x.id).map(show),
             })),
             duplicates,
             note: 'Microsoft uses the most specific level: ad group > campaign > account. Ad groups are not read here – call with campaignId for them. Duplicates: remove_sitelinks duplicates: true (the oldest is kept).',
@@ -520,6 +486,8 @@ export const extensionTools = [
             })).filter((g) => g.own.length || g.shows !== 'the campaign\'s'),
           },
           promotions: { account: pr.account.map(show), campaign: pr.campaign.map(show), adGroups: pr.adGroups.map((x) => ({ ...show(x), adGroup: groupName.get(x.entityId) ?? x.entityId })) },
+          callouts: { account: co.account.map(show), campaign: co.campaign.map(show), adGroups: co.adGroups.map((x) => ({ ...show(x), adGroup: groupName.get(x.entityId) ?? x.entityId })) },
+          priceExtensions: { account: px.account.map(show), campaign: px.campaign.map(show), adGroups: px.adGroups.map((x) => ({ ...show(x), adGroup: groupName.get(x.entityId) ?? x.entityId })) },
           campaignShows: own ? 'its own sitelinks' : sl.account.length ? 'the account\'s sitelinks (inherited)' : 'no sitelinks',
           duplicates,
           note: 'Microsoft uses the most specific level: an ad group\'s own sitelinks replace the campaign\'s, and the campaign\'s replace the account\'s – they do not show together. Ad groups that simply show the campaign\'s are left out of the list. Duplicates: remove_sitelinks duplicates: true (the oldest is kept).',

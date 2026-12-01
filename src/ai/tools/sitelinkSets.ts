@@ -6,7 +6,7 @@
  * or an ad group, and the most specific level is used – an ad group's own replace the
  * campaign's, and a campaign's own replace the account's. At most 20 per entity.
  */
-import type { AdExtensionAttachment, AdExtensionInfo, ExtensionReadLevel } from '@/bing/types';
+import type { AdExtensionAttachment, AdExtensionInfo, AdExtensionKind, ExtensionReadLevel } from '@/bing/types';
 
 /** Microsoft: at most 20 sitelinks – and 20 promotions – per account, campaign or ad group. */
 export const MAX_SITELINKS = 20;
@@ -31,8 +31,9 @@ export const normText = (s: string | undefined) => (s ?? '').trim().toLowerCase(
  * The same for the searcher. Sitelinks: the same page, or the same text. Promotions: the same
  * item (several offers may share a landing page, but one item gets one promotion).
  */
-export function sameLink(a: { text: string; finalUrl?: string }, b: { text: string; finalUrl?: string }, kind: 'sitelink' | 'promotion' = 'sitelink'): boolean {
-  if (kind === 'promotion') return normText(a.text) === normText(b.text);
+export function sameLink(a: { text: string; finalUrl?: string }, b: { text: string; finalUrl?: string }, kind: AdExtensionKind = 'sitelink'): boolean {
+  // Promotions: the same item. Callouts: the same text. Price extensions: the same type and headers.
+  if (kind !== 'sitelink') return normText(a.text) === normText(b.text);
   const ua = normUrl(a.finalUrl);
   return (!!ua && ua === normUrl(b.finalUrl)) || normText(a.text) === normText(b.text);
 }
@@ -53,7 +54,7 @@ export interface DuplicateSet {
 }
 
 /** Per entity: sitelinks that go to the same page or carry the same text (promotions: the same item). */
-export function findDuplicates(list: AdExtensionAttachment[], kind: 'sitelink' | 'promotion' = 'sitelink'): DuplicateSet[] {
+export function findDuplicates(list: AdExtensionAttachment[], kind: AdExtensionKind = 'sitelink'): DuplicateSet[] {
   const byEntity = new Map<string, AdExtensionAttachment[]>();
   for (const x of list) byEntity.set(x.entityId, [...(byEntity.get(x.entityId) ?? []), x]);
   const out: DuplicateSet[] = [];

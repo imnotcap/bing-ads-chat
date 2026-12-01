@@ -1665,7 +1665,7 @@ The team standard is set on the campaign in the same card where it is missing: m
   defineWrite({
     name: 'microsoft_ads_api',
     kind: 'write',
-    description: `Call any Microsoft Advertising REST API v13 operation directly – for everything the other tools do not cover (ad extensions/assets such as callouts – not sitelinks or promotions: list_sitelinks / add_sitelinks / remove_sitelinks, location and device targeting criteria and bid adjustments, audiences, conversion goals, UET tags, shared budgets and negative keyword lists, labels, Bulk …). Use the dedicated tools for campaigns, ad groups, keywords, negatives, ads and product groups – they check feasibility and verify the result. Product groups (product partitions, listing groups) are refused here: read them with list_product_groups, change them with edit_product_groups or match_product_groups_to_google.
+    description: `Call any Microsoft Advertising REST API v13 operation directly – for everything the other tools do not cover (other ad extensions/assets – not sitelinks, promotions, callouts or price extensions: list_sitelinks / add_sitelinks / add_callouts / add_price_extension / remove_sitelinks, location and device targeting criteria and bid adjustments, audiences, conversion goals, UET tags, shared budgets and negative keyword lists, labels, Bulk …). Use the dedicated tools for campaigns, ad groups, keywords, negatives, ads and product groups – they check feasibility and verify the result. Product groups (product partitions, listing groups) are refused here: read them with list_product_groups, change them with edit_product_groups or match_product_groups_to_google.
 ALWAYS look the operation up with find_api_operation first and use exactly the method and path it returns – paths do not always follow a pattern (e.g. GetNegativeKeywordsByEntityIds is POST 'NegativeKeywords/QueryByEntityIds'), and calls to operations that do not exist are refused. The JSON body uses the request element names it lists. Polymorphic objects need a "Type" field with the class name (e.g. BiddingScheme {"Type": "MaxConversionsBiddingScheme"}; ads use the ad type, e.g. "ResponsiveSearch"). Flag combinations are comma-separated. CustomerId and CustomerAccountId headers are added automatically.
 Reads (POST to …/Query…, …/Search, or GET) run immediately; every other call needs the user's approval. Writes are NOT verified automatically: after a write, read the entity back with a Query call before telling the user it is done. Account, user and billing administration (customer/billing services) is not allowed. Live accounts only.`,
     schema: z.object({
@@ -1704,7 +1704,7 @@ Reads (POST to …/Query…, …/Search, or GET) run immediately; every other ca
       }
       // Sitelinks and promotions have their own tools, which check for duplicates on every level.
       if (!readOnly && await touchesSitelinks(ctx, path, body)) {
-        throw new Error('Sitelinks og kampagner (promotions) ændres med add_sitelinks og remove_sitelinks – ikke med det direkte API. De tjekker først, om det samme link allerede findes på kontoen, kampagnen eller annoncegruppen, så intet bliver dobbelt, og læser resultatet tilbage.');
+        throw new Error('Sitelinks, promoveringer, callouts og prisudvidelser ændres med add_sitelinks, add_callouts, add_price_extension og remove_sitelinks – ikke med det direkte API. De tjekker først, om det samme link allerede findes på kontoen, kampagnen eller annoncegruppen, så intet bliver dobbelt, og læser resultatet tilbage.');
       }
       if (!readOnly && input.method === 'POST' && /^AdGroups$/i.test(path)) {
         throw new Error('Annoncegrupper oprettes med create_ad_group (også flere på én gang og i Shopping, hvor de får "Alle produkter" og en produktannonce) – ikke med det direkte API.');
@@ -1881,13 +1881,13 @@ export function mergeReadParts(parts: unknown[]): unknown {
 
 /** A raw write that adds, attaches or detaches sitelinks or promotions. */
 async function touchesSitelinks(ctx: ToolContext, path: string, body: Record<string, unknown> | undefined): Promise<boolean> {
-  if (/^AdExtensions$/i.test(path)) return /"Type"\s*:\s*"(Sitelink2?|Promotion)AdExtension"/i.test(JSON.stringify(body ?? {}));
+  if (/^AdExtensions$/i.test(path)) return /"Type"\s*:\s*"(Sitelink2?|Promotion|Callout|Price)AdExtension"/i.test(JSON.stringify(body ?? {}));
   if (!/^AdExtensionsAssociations(\/Set)?$/i.test(path)) return false;
   const pairs = Array.isArray(body?.AdExtensionIdToEntityIdAssociations) ? (body.AdExtensionIdToEntityIdAssociations as Record<string, unknown>[]) : [];
   const ids = [...new Set(pairs.map((p) => Number(p?.AdExtensionId)).filter((n) => Number.isFinite(n) && n > 0))].slice(0, 100);
   if (!ids.length) return false;
   const res = (await ctx.backend
-    .rawRequest(ctx.accountId, 'campaign', 'AdExtensions/QueryByIds', 'POST', { AccountId: Number(ctx.accountId), AdExtensionIds: ids, AdExtensionType: 'SitelinkAdExtension, PromotionAdExtension' })
+    .rawRequest(ctx.accountId, 'campaign', 'AdExtensions/QueryByIds', 'POST', { AccountId: Number(ctx.accountId), AdExtensionIds: ids, AdExtensionType: 'SitelinkAdExtension, PromotionAdExtension, CalloutAdExtension, PriceAdExtension' })
     .catch(() => null)) as { AdExtensions?: unknown[] } | null;
   return (res?.AdExtensions ?? []).some((x) => !!x);
 }
