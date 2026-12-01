@@ -628,7 +628,7 @@ Rows contain dimensions plus impressions, clicks, spend, conversions, revenue, c
     description:
       "Looks up Microsoft Advertising REST v13 operations in Microsoft's documentation (all 279 operations of the campaign, reporting, customer, billing, ad insight and bulk services): exact HTTP method and path for microsoft_ads_api, the request elements (required/optional, type, rules) and the response elements. Search by operation name (e.g. 'GetAdExtensionsAssociations'), by entity (e.g. 'sitelink', 'location criterion', 'shared budget', 'conversion goal') or by path.",
     schema: z.object({ query: z.string().min(2).describe('Operation name, entity or path'), limit: z.number().int().min(1).max(10).optional() }),
-    label: (i) => `Slår op i Microsofts API: ${i.query}`,
+    label: () => 'Slår op i Microsofts API-dokumentation',
     async run(input) {
       const hits = searchOperations(input.query, input.limit ?? 5);
       return {

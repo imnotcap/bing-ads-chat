@@ -8,6 +8,7 @@
  * - Every executed, rejected or blocked change is written to the activity log.
  */
 import { callKey, withHint } from './errorHints';
+import { plainError } from './userErrors';
 import Anthropic from '@anthropic-ai/sdk';
 import { nativeNotify } from '@/components/notifications/toast';
 import { getBackend } from '@/bing/backend';
@@ -99,6 +100,8 @@ const TITLES: Record<string, string> = {
   set_campaign_period: 'Sætter kampagneperiode',
   set_location_intent: 'Sætter placeringsindstilling',
   add_sitelinks: 'Tilføjer sitelinks',
+  remove_sitelinks: 'Fjerner sitelinks',
+  list_sitelinks: 'Henter sitelinks',
   add_keywords: 'Tilføjer søgeord',
   update_keywords: 'Ændrer søgeord',
   delete_keywords: 'Sletter søgeord',
@@ -653,7 +656,7 @@ async function executeTools(
     const before = failed.get(callKey(p.use.name, p.use.input));
     if (before !== undefined) {
       results.set(p.use.id, { type: 'tool_result', tool_use_id: p.use.id, is_error: true, content: `This exact call already failed in this turn and was not run again. The error was: ${before}\nChange the input, use another tool, or stop and tell the user.` });
-      updateTool(convId, itemId, p.use.id, { status: 'error', error: 'Samme kald fejlede lige før – ikke kørt igen', endedAt: Date.now() });
+      updateTool(convId, itemId, p.use.id, { status: 'error', error: `Samme kald fejlede lige før, så det blev ikke sendt igen. ${plainError(before).text}`, endedAt: Date.now() });
       p.tool = undefined;
       p.input = undefined;
       continue;

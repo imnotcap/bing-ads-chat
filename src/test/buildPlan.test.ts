@@ -105,9 +105,16 @@ describe('a build plan like "Black Weeks 2026"', () => {
     }) as AdsBackend;
     const t = getTool('list_sitelinks')!;
     if (t.kind !== 'read') throw new Error('x');
-    const out = (await t.run(t.schema.parse({ campaignId: '101' }), ctxOf(backend))).result as { sitelinks: { inheritedFromAccount: { text: string }[]; onAdGroups: { adGroup: string }[] } };
-    expect(out.sitelinks.inheritedFromAccount).toEqual([{ text: 'Kundeservice' }]);
-    expect(out.sitelinks.onAdGroups[0]!.adGroup).toBe(groups[0]!.name);
+    const out = (await t.run(t.schema.parse({ campaignId: '101' }), ctxOf(backend))).result as {
+      campaignShows: string;
+      sitelinks: { account: { text: string }[]; adGroups: { adGroup: string; shows: string }[] };
+    };
+    expect(out.sitelinks.account).toEqual([{ extensionId: '1', text: 'Kundeservice' }]);
+    expect(out.campaignShows).toMatch(/account/);
+    expect(out.sitelinks.adGroups[0]).toMatchObject({ adGroup: groups[0]!.name, shows: 'its own' });
+    // The other ad groups show the account's – the campaign has none of its own.
+    expect(out.sitelinks.adGroups.slice(1).every((g) => g.shows === "the account's")).toBe(true);
+    expect(out.sitelinks.adGroups).toHaveLength(groups.length);
   });
 
   it('refuses any change in an expired ad group before a card is shown – Microsoft would refuse it', async () => {
