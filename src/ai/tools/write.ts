@@ -22,6 +22,7 @@ import { applyTargeting, joinVerified, planTargeting, readTargets, standardFor }
 import { useActivity, type ChangeLine } from '@/stores/activity';
 import type { ChangePlan } from '../guardrails';
 import { researchKeywords } from './research';
+import { rawCallLabel } from '../userErrors';
 import {
   bidLabel,
   bidsIgnoredReason,
@@ -1664,7 +1665,7 @@ The team standard is set on the campaign in the same card where it is missing: m
   defineWrite({
     name: 'microsoft_ads_api',
     kind: 'write',
-    description: `Call any Microsoft Advertising REST API v13 operation directly – for everything the other tools do not cover (ad extensions/assets such as sitelinks and callouts, location and device targeting criteria and bid adjustments, audiences, conversion goals, UET tags, shared budgets and negative keyword lists, labels, Bulk …). Use the dedicated tools for campaigns, ad groups, keywords, negatives, ads and product groups – they check feasibility and verify the result. Product groups (product partitions, listing groups) are refused here: read them with list_product_groups, change them with edit_product_groups or match_product_groups_to_google.
+    description: `Call any Microsoft Advertising REST API v13 operation directly – for everything the other tools do not cover (ad extensions/assets such as callouts – not sitelinks or promotions: list_sitelinks / add_sitelinks / remove_sitelinks, location and device targeting criteria and bid adjustments, audiences, conversion goals, UET tags, shared budgets and negative keyword lists, labels, Bulk …). Use the dedicated tools for campaigns, ad groups, keywords, negatives, ads and product groups – they check feasibility and verify the result. Product groups (product partitions, listing groups) are refused here: read them with list_product_groups, change them with edit_product_groups or match_product_groups_to_google.
 ALWAYS look the operation up with find_api_operation first and use exactly the method and path it returns – paths do not always follow a pattern (e.g. GetNegativeKeywordsByEntityIds is POST 'NegativeKeywords/QueryByEntityIds'), and calls to operations that do not exist are refused. The JSON body uses the request element names it lists. Polymorphic objects need a "Type" field with the class name (e.g. BiddingScheme {"Type": "MaxConversionsBiddingScheme"}; ads use the ad type, e.g. "ResponsiveSearch"). Flag combinations are comma-separated. CustomerId and CustomerAccountId headers are added automatically.
 Reads (POST to …/Query…, …/Search, or GET) run immediately; every other call needs the user's approval. Writes are NOT verified automatically: after a write, read the entity back with a Query call before telling the user it is done. Account, user and billing administration (customer/billing services) is not allowed. Live accounts only.`,
     schema: z.object({
@@ -1674,7 +1675,7 @@ Reads (POST to …/Query…, …/Search, or GET) run immediately; every other ca
       body: z.record(z.string(), z.unknown()).optional(),
       reason,
     }),
-    label: (i) => `Microsoft Ads API: ${i.method} ${i.path}`,
+    label: (i) => rawCallLabel(i.method, i.path),
     async plan(input, ctx) {
       const path = input.path.replace(/^\/+/, '');
       if (!/^[A-Za-z][A-Za-z0-9]*(\/[A-Za-z][A-Za-z0-9]*)*$/.test(path)) throw new Error(`Ugyldig sti "${input.path}" – brug fx 'AdExtensions/QueryByIds'.`);
@@ -1701,6 +1702,10 @@ Reads (POST to …/Query…, …/Search, or GET) run immediately; every other ca
       if (!readOnly && /^(Campaign|AdGroup)Criterions$/i.test(path) && /DeviceCriterion|DayTimeCriterion|"LocationCriterion"|"(Device|DayTime)"/i.test(criterionBody)) {
         throw new Error('Enheder, tidsplan og lokationer sættes med set_campaign_targeting – ikke med det direkte API. Det sender dem i Microsofts format (CriterionType "Targets", alle tre enheder samlet) og læser dem tilbage.');
       }
+      // Sitelinks and promotions have their own tools, which check for duplicates on every level.
+      if (!readOnly && await touchesSitelinks(ctx, path, body)) {
+        throw new Error('Sitelinks og kampagner (promotions) ændres med add_sitelinks og remove_sitelinks – ikke med det direkte API. De tjekker først, om det samme link allerede findes på kontoen, kampagnen eller annoncegruppen, så intet bliver dobbelt, og læser resultatet tilbage.');
+      }
       if (!readOnly && input.method === 'POST' && /^AdGroups$/i.test(path)) {
         throw new Error('Annoncegrupper oprettes med create_ad_group (også flere på én gang og i Shopping, hvor de får "Alle produkter" og en produktannonce) – ikke med det direkte API.');
       }
@@ -1716,7 +1721,17 @@ Reads (POST to …/Query…, …/Search, or GET) run immediately; every other ca
       if (readOnly && missingKeys.length)
         throw new Error(`${op.op} kræver ${missingKeys.join(', ')} i body (null er tilladt, hvor listen kan være tom). Kaldet er ikke sendt – tilføj felterne og prøv igen.`);
       const run = async () => {
-        const result = await ctx.backend.rawRequest(ctx.accountId, input.service as MsService, op.path, op.method as 'GET' | 'POST' | 'PUT' | 'DELETE', body).catch((e: unknown) => {
+        const send = (b: Record<string, unknown> | undefined) => ctx.backend.rawRequest(ctx.accountId, input.service as MsService, op.path, op.method as 'GET' | 'POST' | 'PUT' | 'DELETE', b);
+        // A read with more ids than Microsoft takes per call is sent in parts and put together.
+        const big = readOnly ? oversizedIdList(op, body) : null;
+        const sendAll = async () => {
+          if (!big || !body) return send(body);
+          const ids = body[big.key] as unknown[];
+          const parts: unknown[] = [];
+          for (let i = 0; i < ids.length; i += big.max) parts.push(await send({ ...body, [big.key]: ids.slice(i, i + big.max) }));
+          return mergeReadParts(parts);
+        };
+        const result = await sendAll().catch((e: unknown) => {
           if (missing.length && e instanceof Error) e.message += ` (Dokumentationen for ${op.op} kræver også: ${missing.join(', ')}.)`;
           // Microsoft answers "the request message is null" when it cannot read the body at all.
           if (e instanceof Error && /NullRequest|request message is null/i.test(e.message))
@@ -1751,7 +1766,7 @@ Reads (POST to …/Query…, …/Search, or GET) run immediately; every other ca
       return {
         plan: {
           kind: 'raw',
-          title: `${input.method} ${input.service}/${path}`,
+          title: rawCallLabel(input.method, path),
           reason: input.reason,
           changes: [{ entity: 'API-kald', field: `${input.method} ${path}`, after: JSON.stringify(body ?? {}).slice(0, 600) }],
           dailyBudgetDelta: 0,
@@ -1770,17 +1785,67 @@ Reads (POST to …/Query…, …/Search, or GET) run immediately; every other ca
 
 const CRITERION_TYPE_ALIASES: Record<string, string> = { Devices: 'Device', Schedule: 'DayTime', AdSchedule: 'DayTime', Locations: 'Location' };
 
+/** Microsoft's ad extension types (AdExtensionsTypeFilter) – the REST body only takes these names. */
+export const AD_EXTENSION_TYPES = [
+  'SitelinkAdExtension', 'CallAdExtension', 'LocationAdExtension', 'ImageAdExtension', 'AppAdExtension', 'ReviewAdExtension', 'CalloutAdExtension',
+  'StructuredSnippetAdExtension', 'PriceAdExtension', 'ActionAdExtension', 'PromotionAdExtension', 'FilterLinkAdExtension', 'FlyerAdExtension',
+  'VideoAdExtension', 'DisclaimerAdExtension', 'LogoAdExtension', 'LeadFormAdExtension',
+];
+const ASSOCIATION_TYPES = ['Account', 'Campaign', 'AdGroup'];
+
+/** "Sitelink", "Sitelinks", "Sitelink2AdExtension" (v12), "sitelink_ad_extension" → "SitelinkAdExtension"; null when unknown. */
+export function adExtensionType(v: string): string | null {
+  const key = v.toLowerCase().replace(/[^a-z]/g, '').replace(/2(?=adextension|$)/, '').replace(/adextensions?$|extensions?$/, '').replace(/s$/, '');
+  return AD_EXTENSION_TYPES.find((t) => t.toLowerCase().replace(/adextension$/, '') === key) ?? (key === 'snippet' ? 'StructuredSnippetAdExtension' : null);
+}
+
+function associationType(v: string): string | null {
+  const key = v.toLowerCase().replace(/[^a-z]/g, '').replace(/s$/, '');
+  return ASSOCIATION_TYPES.find((t) => t.toLowerCase() === key) ?? null;
+}
+
+/** Ids written as text ("123") → numbers: Microsoft's longs are numbers in JSON, a string fails the whole body. */
+function numericIds(v: unknown, key = ''): unknown {
+  if (Array.isArray(v)) return v.map((x) => numericIds(x, key));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).map(([k, x]) => [k, numericIds(x, k)]));
+  if (typeof v === 'string' && /(^|[a-z])Ids?$/.test(key) && /^\d{1,15}$/.test(v.trim())) return Number(v.trim());
+  return v;
+}
+
 /**
  * Fixes the body mistakes Microsoft only answers with "The request message is null" (it cannot
- * deserialize the body): the criterion class name as CriterionType ("DeviceCriterion" → "Device"),
- * and – for reads – a documented "null = all" id list that is left out or sent empty.
+ * deserialize the body), before the call is sent:
+ * - field names in the wrong case ("accountId" → "AccountId", as the documentation names them),
+ * - ids as text ("123" → 123),
+ * - the criterion class name as CriterionType ("DeviceCriterion" → "Device"),
+ * - ad extension and association types in another spelling ("Sitelink" → "SitelinkAdExtension",
+ *   "Campaigns" → "Campaign"); a value Microsoft does not know is refused with the valid ones,
+ * - for reads: a documented "null = all" id list that is left out or sent empty.
  */
 export function normalizeRawBody(op: MsOperation, body: Record<string, unknown> | undefined, readOnly: boolean): Record<string, unknown> | undefined {
   if (!body && !(readOnly && op.method === 'POST')) return body;
-  const out: Record<string, unknown> = { ...body };
+  const named = new Map(op.request.map((r) => [r.name.toLowerCase(), r.name]));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(body ?? {})) out[named.get(k.toLowerCase()) ?? k] = v;
+  Object.assign(out, numericIds(out) as Record<string, unknown>);
   if (typeof out.CriterionType === 'string') {
     const t = out.CriterionType.trim().replace(/^(Biddable|Negative)(Campaign|AdGroup)?/, '').replace(/Criterions?$/, '');
     if (t) out.CriterionType = CRITERION_TYPE_ALIASES[t] ?? t;
+  }
+  for (const r of op.request) {
+    const v = out[r.name];
+    if (typeof v !== 'string' && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) continue;
+    const parts = (Array.isArray(v) ? v : v.split(',')).map((x) => x.trim()).filter(Boolean);
+    if (/^AdExtensionsTypeFilter$|^AdExtensionType$/.test(r.type) || (r.name === 'AdExtensionType' && !r.type.includes('array'))) {
+      const fixed = parts.map((x) => ({ x, t: adExtensionType(x) }));
+      const bad = fixed.filter((f) => !f.t).map((f) => f.x);
+      if (bad.length) throw new Error(`${r.name} "${bad.join(', ')}" kender Microsoft ikke. Gyldige værdier: ${AD_EXTENSION_TYPES.join(', ')}. Kaldet er ikke sendt.`);
+      out[r.name] = fixed.map((f) => f.t).join(', ');
+    } else if (r.type === 'AssociationType' && typeof v === 'string') {
+      const t = associationType(v);
+      if (!t) throw new Error(`${r.name} "${v}" kender Microsoft ikke. Gyldige værdier: ${ASSOCIATION_TYPES.join(', ')}. Kaldet er ikke sendt.`);
+      out[r.name] = t;
+    }
   }
   if (readOnly) {
     for (const r of op.request) {
@@ -1790,6 +1855,41 @@ export function normalizeRawBody(op: MsOperation, body: Record<string, unknown> 
     }
   }
   return out;
+}
+
+/** The id list of a read that is longer than Microsoft's limit (100 for most), to send in parts. */
+export function oversizedIdList(op: MsOperation, body: Record<string, unknown> | undefined): { key: string; max: number } | null {
+  if (!body) return null;
+  for (const r of op.request) {
+    const v = body[r.name];
+    const max = Number(/maximum (?:number of \*?\w+\*? per request is|of) (\d+)/i.exec(r.note)?.[1] ?? (/Ids$/.test(r.name) ? 100 : NaN));
+    if (Array.isArray(v) && /Ids$/.test(r.name) && Number.isFinite(max) && v.length > max) return { key: r.name, max };
+  }
+  return null;
+}
+
+/** Joins the answers of a read sent in parts: lists are put together, the rest is taken from the first. */
+export function mergeReadParts(parts: unknown[]): unknown {
+  const objs = parts.filter((p): p is Record<string, unknown> => !!p && typeof p === 'object' && !Array.isArray(p));
+  if (!objs.length) return parts[0] ?? null;
+  const out: Record<string, unknown> = { ...objs[0] };
+  for (const [k, v] of Object.entries(out)) {
+    if (Array.isArray(v)) out[k] = objs.flatMap((o) => (Array.isArray(o[k]) ? (o[k] as unknown[]) : []));
+  }
+  return out;
+}
+
+/** A raw write that adds, attaches or detaches sitelinks or promotions. */
+async function touchesSitelinks(ctx: ToolContext, path: string, body: Record<string, unknown> | undefined): Promise<boolean> {
+  if (/^AdExtensions$/i.test(path)) return /"Type"\s*:\s*"(Sitelink2?|Promotion)AdExtension"/i.test(JSON.stringify(body ?? {}));
+  if (!/^AdExtensionsAssociations(\/Set)?$/i.test(path)) return false;
+  const pairs = Array.isArray(body?.AdExtensionIdToEntityIdAssociations) ? (body.AdExtensionIdToEntityIdAssociations as Record<string, unknown>[]) : [];
+  const ids = [...new Set(pairs.map((p) => Number(p?.AdExtensionId)).filter((n) => Number.isFinite(n) && n > 0))].slice(0, 100);
+  if (!ids.length) return false;
+  const res = (await ctx.backend
+    .rawRequest(ctx.accountId, 'campaign', 'AdExtensions/QueryByIds', 'POST', { AccountId: Number(ctx.accountId), AdExtensionIds: ids, AdExtensionType: 'SitelinkAdExtension, PromotionAdExtension' })
+    .catch(() => null)) as { AdExtensions?: unknown[] } | null;
+  return (res?.AdExtensions ?? []).some((x) => !!x);
 }
 
 /** Errors in a raw write response, and whether nothing at all went through. */

@@ -11,6 +11,7 @@ const HINTS: [RegExp, string][] = [
   [/EntityNotExist|InvalidId|does not exist|findes ikke/i, 'The id is not valid (deleted, or from another campaign). Read the list again (find_campaigns_and_ad_groups / list_* tools) and use the id from that result – never guess one.'],
   [/BidAmountsLessThanFloorPrice|BidsAmountsGreaterThanCeilingPrice|below the minimum|floor price/i, 'The bid is outside what Microsoft allows. Use the minimum bid from the spending rules or the value Microsoft names.'],
   [/Editorial|Disapproved|policy/i, 'Microsoft\'s editorial rules stopped it. Rewrite the text or keyword to avoid the term Microsoft names – the same text will be refused again.'],
+  [/NullRequest|request message is null/i, 'Microsoft could not read the body at all. Check every field name, type and enum value against find_api_operation (ids are numbers, AdExtensionType e.g. "SitelinkAdExtension", AssociationType "Account" | "Campaign" | "AdGroup"). For sitelinks use list_sitelinks / add_sitelinks / remove_sitelinks instead of the raw API.'],
   [/BLOCKED by the user's spending rules|REJECTED this change/i, ''],
 ];
 

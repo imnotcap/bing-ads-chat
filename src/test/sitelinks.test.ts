@@ -1,0 +1,157 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { getTool, type ToolContext } from '@/ai/tools';
+import { findDuplicates, normUrl, sameLink } from '@/ai/tools/sitelinkSets';
+import { DemoBackend } from '@/bing/demo/backend';
+import type { AdExtensionAttachment, AdsBackend, NewAdExtension } from '@/bing/types';
+import { DEFAULT_SPEND_RULES } from '@/stores/settings';
+
+const ACCOUNT = '1000001';
+const ctxOf = (backend: AdsBackend): ToolContext => ({ backend, accountId: ACCOUNT, currency: 'DKK', rules: DEFAULT_SPEND_RULES, defaultPreset: 'last30', memo: new Map() });
+const write = (name: string) => {
+  const t = getTool(name)!;
+  if (t.kind !== 'write') throw new Error('not a write tool');
+  return t;
+};
+
+/** A fake Microsoft: a library of extensions and who they are attached to. */
+function fake(library: { id: string; text: string; finalUrl: string }[], attached: { id: string; level: string; entityId: string }[]) {
+  const demo = new DemoBackend(0);
+  const made: NewAdExtension[] = [];
+  const calls: string[] = [];
+  let next = 900;
+  const info = (id: string) => library.find((x) => x.id === id)!;
+  const backend = Object.assign(Object.create(Object.getPrototypeOf(demo)), demo, {
+    addAdExtensions: async (_a: string, ext: NewAdExtension[]) => {
+      made.push(...ext);
+      const ids = ext.map((e) => {
+        const id = String(next++);
+        library.push({ id, text: e.kind === 'sitelink' ? e.text : e.item, finalUrl: e.finalUrl });
+        return id;
+      });
+      return { ids };
+    },
+    associateAdExtensions: async (_a: string, pairs: { extensionId: string; entityId: string }[], level: string) => {
+      calls.push(`set ${level} ${pairs.map((p) => `${p.extensionId}@${p.entityId}`).join(',')}`);
+      attached.push(...pairs.map((p) => ({ id: p.extensionId, level, entityId: p.entityId })));
+      return {};
+    },
+    removeAdExtensionAssociations: async (_a: string, pairs: { extensionId: string; entityId: string }[], level: string) => {
+      calls.push(`delete ${level} ${pairs.map((p) => `${p.extensionId}@${p.entityId}`).join(',')}`);
+      for (const p of pairs) attached.splice(attached.findIndex((x) => x.id === p.extensionId && x.entityId === p.entityId && x.level === level), 1);
+      return {};
+    },
+    listAdExtensionAssociations: async (_a: string, kind: string, level: string, ids: string[]): Promise<AdExtensionAttachment[]> =>
+      kind !== 'sitelink' ? [] : attached.filter((x) => x.level === level && ids.includes(x.entityId)).map((x) => ({ extensionId: x.id, entityId: x.entityId, text: info(x.id).text, finalUrl: info(x.id).finalUrl })),
+    listAdExtensions: async () => library.map((x) => ({ extensionId: x.id, text: x.text, finalUrl: x.finalUrl })),
+  }) as AdsBackend;
+  return { backend, made, calls, attached };
+}
+
+describe('which sitelinks are the same', () => {
+  it('compares pages without protocol, www, tracking or trailing slash – and texts without case', () => {
+    expect(normUrl('https://www.Inventarland.dk/kontorstole/?utm_source=bing')).toBe('inventarland.dk/kontorstole');
+    expect(sameLink({ text: 'Kontorstole', finalUrl: 'https://inventarland.dk/kontorstole' }, { text: 'Stole til kontoret', finalUrl: 'http://www.inventarland.dk/kontorstole/' })).toBe(true);
+    expect(sameLink({ text: 'Tilbud', finalUrl: 'https://a.dk/x' }, { text: 'tilbud ', finalUrl: 'https://a.dk/y' })).toBe(true);
+    expect(sameLink({ text: 'Borde', finalUrl: 'https://a.dk/borde?type=hæve' }, { text: 'Stole', finalUrl: 'https://a.dk/borde?type=fast' })).toBe(false);
+  });
+  it('finds duplicates per place and keeps the oldest', () => {
+    const at = (extensionId: string, entityId: string, text: string, finalUrl: string): AdExtensionAttachment => ({ extensionId, entityId, text, finalUrl });
+    const sets = findDuplicates([at('12', 'c1', 'Tilbud', 'https://a.dk/tilbud'), at('10', 'c1', 'Tilbud', 'https://a.dk/tilbud/'), at('11', 'c1', 'Borde', 'https://a.dk/borde'), at('13', 'c2', 'Tilbud', 'https://a.dk/tilbud')]);
+    expect(sets).toHaveLength(1);
+    expect(sets[0]!.keep.extensionId).toBe('10');
+    expect(sets[0]!.remove.map((x) => x.extensionId)).toEqual(['12']);
+  });
+});
+
+describe('add_sitelinks never adds the same link twice', () => {
+  beforeEach(() => DemoBackend.reset());
+
+  it('skips a sitelink the campaign already has, and reuses an identical one from the library', async () => {
+    const { backend, made, calls } = fake(
+      [
+        { id: '1', text: 'Kontorstole', finalUrl: 'https://inventarland.dk/kontorstole' },
+        { id: '2', text: 'Hæve-sænkeborde', finalUrl: 'https://inventarland.dk/borde' },
+      ],
+      [{ id: '1', level: 'Campaign', entityId: '101' }],
+    );
+    const tool = write('add_sitelinks');
+    const { plan, execute } = await tool.plan(
+      tool.schema.parse({
+        campaignId: '101',
+        sitelinks: [
+          { text: 'Stole', finalUrl: 'https://www.inventarland.dk/kontorstole/' },
+          { text: 'Hæve-sænkeborde', finalUrl: 'https://inventarland.dk/borde' },
+          { text: 'Reoler', finalUrl: 'https://inventarland.dk/reoler' },
+          { text: 'reoler', finalUrl: 'https://inventarland.dk/reoler' },
+        ],
+        reason: 'x',
+      }),
+      ctxOf(backend),
+    );
+    expect(plan!.changes.map((l) => String(l.after))).toEqual(['Hæve-sænkeborde → https://inventarland.dk/borde (genbruger det eksisterende fra biblioteket)', 'Reoler → https://inventarland.dk/reoler']);
+    expect(plan!.notes!.join(' ')).toMatch(/Springes over.*"Stole".*samme side.*"reoler".*flere gange/);
+    await execute();
+    expect(made.map((m) => (m.kind === 'sitelink' ? m.text : ''))).toEqual(['Reoler']);
+    expect(calls).toEqual(['set Campaign 2@101,900@101']);
+  });
+
+  it('refuses when everything is already there', async () => {
+    const { backend } = fake([{ id: '1', text: 'Kontorstole', finalUrl: 'https://inventarland.dk/kontorstole' }], [{ id: '1', level: 'Account', entityId: ACCOUNT }]);
+    const tool = write('add_sitelinks');
+    await expect(tool.plan(tool.schema.parse({ scope: 'account', sitelinks: [{ text: 'Kontorstole', finalUrl: 'https://inventarland.dk/kontorstole' }], reason: 'x' }), ctxOf(backend))).rejects.toThrow(/Intet at tilføje – alt findes allerede/);
+  });
+
+  it('adds to the account, and tells when a campaign stops showing the account\'s', async () => {
+    const { backend, calls } = fake([{ id: '1', text: 'Kundeservice', finalUrl: 'https://inventarland.dk/kundeservice' }], [{ id: '1', level: 'Account', entityId: ACCOUNT }]);
+    const tool = write('add_sitelinks');
+    const acc = await tool.plan(tool.schema.parse({ scope: 'account', sitelinks: [{ text: 'Levering', finalUrl: 'https://inventarland.dk/levering' }], reason: 'x' }), ctxOf(backend));
+    expect(acc.plan!.title).toMatch(/hele kontoen/);
+    await acc.execute();
+    expect(calls).toEqual([`set Account 900@${ACCOUNT}`]);
+    const camp = await tool.plan(tool.schema.parse({ campaignId: '101', sitelinks: [{ text: 'Tilbud', finalUrl: 'https://inventarland.dk/tilbud' }], reason: 'x' }), ctxOf(backend));
+    expect(camp.plan!.notes!.join(' ')).toMatch(/viser i dag kontoens 2 sitelinks.*kun kampagnens/);
+  });
+
+  it('keeps Microsoft\'s limit of 20 per place, counting the ones already there', async () => {
+    const lib = Array.from({ length: 19 }, (_, i) => ({ id: String(i + 1), text: `Side ${i}`, finalUrl: `https://a.dk/${i}` }));
+    const { backend } = fake(lib, lib.map((x) => ({ id: x.id, level: 'Campaign', entityId: '101' })));
+    const tool = write('add_sitelinks');
+    await expect(
+      tool.plan(tool.schema.parse({ campaignId: '101', sitelinks: [{ text: 'Ny 1', finalUrl: 'https://a.dk/n1' }, { text: 'Ny 2', finalUrl: 'https://a.dk/n2' }], reason: 'x' }), ctxOf(backend)),
+    ).rejects.toThrow(/højst 20.*har 19/);
+  });
+});
+
+describe('remove_sitelinks', () => {
+  beforeEach(() => DemoBackend.reset());
+
+  it('removes duplicates on the account and in campaigns, keeps the oldest, and reads it back', async () => {
+    const { backend, calls, attached } = fake(
+      [
+        { id: '1', text: 'Tilbud', finalUrl: 'https://a.dk/tilbud' },
+        { id: '5', text: 'Tilbud', finalUrl: 'https://a.dk/tilbud' },
+        { id: '6', text: 'Borde', finalUrl: 'https://a.dk/borde' },
+      ],
+      [
+        { id: '1', level: 'Campaign', entityId: '101' },
+        { id: '5', level: 'Campaign', entityId: '101' },
+        { id: '6', level: 'Campaign', entityId: '101' },
+        { id: '1', level: 'Account', entityId: ACCOUNT },
+      ],
+    );
+    const tool = write('remove_sitelinks');
+    const { plan, execute } = await tool.plan(tool.schema.parse({ duplicates: true, reason: 'Dubletter' }), ctxOf(backend));
+    expect(plan!.changes).toHaveLength(1);
+    expect(String(plan!.changes[0]!.before)).toMatch(/dublet af "Tilbud → https:\/\/a.dk\/tilbud" \(beholdes\)/);
+    const done = await execute();
+    expect((done.result as { outcome: string }).outcome).toBe('confirmed');
+    expect(calls).toEqual(['delete Campaign 5@101']);
+    expect(attached.map((a) => a.id).sort()).toEqual(['1', '1', '6']);
+  });
+
+  it('says so when there are no duplicates', async () => {
+    const { backend } = fake([{ id: '1', text: 'Tilbud', finalUrl: 'https://a.dk/tilbud' }], [{ id: '1', level: 'Campaign', entityId: '101' }]);
+    const tool = write('remove_sitelinks');
+    await expect(tool.plan(tool.schema.parse({ campaignId: '101', duplicates: true, reason: 'x' }), ctxOf(backend))).rejects.toThrow(/Ingen dubletter/);
+  });
+});

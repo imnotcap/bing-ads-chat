@@ -56,7 +56,8 @@ import type {
   Metrics,
   LocationIntent,
   NewAdExtension,
-  ExtensionLevel,
+  AdExtensionAttachment,
+  AdExtensionInfo,
   ExtensionReadLevel,
 } from './types';
 import { extractFirstFile } from './zip';
@@ -200,6 +201,23 @@ export function listingGroupActionJson(a: PartitionAction): Json {
       IsExcluded: a.excluded,
       Dimension: { Operand: a.operand, Attribute: a.attribute },
     },
+  };
+}
+
+/** A sitelink or promotion from Microsoft's AdExtension object. */
+function extensionInfo(e: Json): AdExtensionInfo | null {
+  const id = str(e.Id);
+  if (!id) return null;
+  const urls = arr(e.FinalUrls);
+  const sched = (e.Scheduling ?? null) as Json | null;
+  return {
+    extensionId: id,
+    text: str(e.DisplayText) || str(e.PromotionItem),
+    ...(str(e.Description1) ? { description1: str(e.Description1) } : {}),
+    ...(str(e.Description2) ? { description2: str(e.Description2) } : {}),
+    ...(urls.length ? { finalUrl: str(urls[0]) } : str(e.DestinationUrl) ? { finalUrl: str(e.DestinationUrl) } : {}),
+    ...(sched && (sched.StartDate || sched.EndDate || arr(sched.DayTimeRanges).length) ? { scheduled: true } : {}),
+    ...(str(e.Status) ? { status: str(e.Status) } : {}),
   };
 }
 
@@ -903,28 +921,62 @@ export class LiveBackend implements AdsBackend {
     return { ids, failed };
   }
 
-  async associateAdExtensions(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionLevel): Promise<MutationResult> {
-    const res = await this.cm(accountId, 'AdExtensionsAssociations/Set', 'POST', {
-      AccountId: Number(accountId),
-      AdExtensionIdToEntityIdAssociations: pairs.map((p) => ({ AdExtensionId: Number(p.extensionId), EntityId: Number(p.entityId) })),
-      AssociationType: level,
-    });
-    return batchResult(res, pairs.length);
+  async associateAdExtensions(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionReadLevel): Promise<MutationResult> {
+    return this.extensionPairs(accountId, 'AdExtensionsAssociations/Set', 'POST', pairs, level);
   }
 
-  async listAdExtensionAssociations(accountId: string, kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, entityIds: string[]): Promise<{ extensionId: string; entityId: string; text: string; status?: string }[]> {
-    const res = await this.cm<Json>(accountId, 'AdExtensionsAssociations/Query', 'POST', {
-      AccountId: Number(accountId),
-      AdExtensionType: kind === 'sitelink' ? 'SitelinkAdExtension' : 'PromotionAdExtension',
-      AssociationType: level,
-      EntityIds: entityIds.map(Number),
-    });
-    return arr<Json>(res.AdExtensionAssociationCollection).flatMap((col) =>
-      arr<Json>(col.AdExtensionAssociations).map((a) => {
-        const ext = (a.AdExtension ?? {}) as Json;
-        return { extensionId: str(ext.Id), entityId: str(a.EntityId), text: str(ext.DisplayText) || str(ext.PromotionItem), status: str(a.EditorialStatus) || undefined };
-      }),
-    );
+  async removeAdExtensionAssociations(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionReadLevel): Promise<MutationResult> {
+    return this.extensionPairs(accountId, 'AdExtensionsAssociations', 'DELETE', pairs, level);
+  }
+
+  /** Set / delete associations: one entity type per call, at most 100 pairs each. */
+  private async extensionPairs(accountId: string, path: string, method: 'POST' | 'DELETE', pairs: { extensionId: string; entityId: string }[], level: ExtensionReadLevel): Promise<MutationResult> {
+    const failed: ItemError[] = [];
+    for (let start = 0; start < pairs.length; start += 100) {
+      const part = pairs.slice(start, start + 100);
+      const res = await this.cm(accountId, path, method, {
+        AccountId: Number(accountId),
+        AdExtensionIdToEntityIdAssociations: part.map((p) => ({ AdExtensionId: Number(p.extensionId), EntityId: Number(p.entityId) })),
+        AssociationType: level,
+      });
+      const r = batchResult(res, part.length);
+      failed.push(...(r.failed ?? []).map((f) => ({ ...f, index: f.index === null ? null : f.index + start })));
+    }
+    return { failed };
+  }
+
+  async listAdExtensionAssociations(accountId: string, kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, entityIds: string[]): Promise<AdExtensionAttachment[]> {
+    const out: AdExtensionAttachment[] = [];
+    // At most 100 entities per call.
+    for (let start = 0; start < entityIds.length; start += 100) {
+      const res = await this.cm<Json>(accountId, 'AdExtensionsAssociations/Query', 'POST', {
+        AccountId: Number(accountId),
+        AdExtensionType: kind === 'sitelink' ? 'SitelinkAdExtension' : 'PromotionAdExtension',
+        AssociationType: level,
+        EntityIds: entityIds.slice(start, start + 100).map(Number),
+      });
+      for (const col of arr<Json>(res.AdExtensionAssociationCollection))
+        for (const a of arr<Json>(col.AdExtensionAssociations)) {
+          const ext = extensionInfo((a.AdExtension ?? {}) as Json);
+          if (ext) out.push({ ...ext, entityId: str(a.EntityId), status: str(a.EditorialStatus) || ext.status });
+        }
+    }
+    return out;
+  }
+
+  async listAdExtensions(accountId: string, kind: 'sitelink' | 'promotion'): Promise<AdExtensionInfo[]> {
+    const type = kind === 'sitelink' ? 'SitelinkAdExtension' : 'PromotionAdExtension';
+    const idsRes = await this.cm<Json>(accountId, 'AdExtensionIds/QueryByAccountId', 'POST', { AccountId: Number(accountId), AdExtensionType: type, AssociationType: null });
+    const ids = arr(idsRes.AdExtensionIds).map((v) => str(v)).filter(Boolean);
+    const out: AdExtensionInfo[] = [];
+    for (let start = 0; start < ids.length; start += 100) {
+      const res = await this.cm<Json>(accountId, 'AdExtensions/QueryByIds', 'POST', { AccountId: Number(accountId), AdExtensionIds: ids.slice(start, start + 100).map(Number), AdExtensionType: type });
+      for (const e of arr<Json>(res.AdExtensions)) {
+        const ext = e ? extensionInfo(e) : null;
+        if (ext && !/deleted/i.test(str(e.Status))) out.push(ext);
+      }
+    }
+    return out;
   }
 
   async productMetrics(accountId: string, range: DateRange, signal?: AbortSignal): Promise<Map<string, { title: string; metrics: Metrics }>> {

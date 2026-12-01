@@ -228,8 +228,26 @@ export type NewAdExtension =
     };
 
 export type ExtensionLevel = 'Campaign' | 'AdGroup';
-/** Reading: also the account's own (they show on every campaign – "inherited"). */
+/** Also the account's own (they show on every campaign without its own – "inherited"). */
 export type ExtensionReadLevel = ExtensionLevel | 'Account';
+
+/** A sitelink or promotion as Microsoft has it – in the library, or attached to an entity. */
+export interface AdExtensionInfo {
+  extensionId: string;
+  text: string;
+  description1?: string;
+  description2?: string;
+  finalUrl?: string;
+  /** Has its own start/end dates or hours. */
+  scheduled?: boolean;
+  /** Editorial status (Active, Disapproved …). */
+  status?: string;
+}
+
+/** An extension attached to the account, a campaign or an ad group. */
+export interface AdExtensionAttachment extends AdExtensionInfo {
+  entityId: string;
+}
 
 /* ---------------- targeting (devices, ad schedule, locations) ---------------- */
 
@@ -582,9 +600,13 @@ export interface AdsBackend {
   /** Creates sitelinks / promotions in the account's library (ids in order) … */
   addAdExtensions?(accountId: string, extensions: NewAdExtension[]): Promise<MutationResult>;
   /** … and attaches them to campaigns or ad groups. */
-  associateAdExtensions?(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionLevel): Promise<MutationResult>;
-  /** The extensions of a kind attached to these campaigns / ad groups (to read back). */
-  listAdExtensionAssociations?(accountId: string, kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, entityIds: string[]): Promise<{ extensionId: string; entityId: string; text: string; status?: string }[]>;
+  associateAdExtensions?(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionReadLevel): Promise<MutationResult>;
+  /** Detaches them again (the extension stays in the library). */
+  removeAdExtensionAssociations?(accountId: string, pairs: { extensionId: string; entityId: string }[], level: ExtensionReadLevel): Promise<MutationResult>;
+  /** The extensions of a kind attached to the account / these campaigns / ad groups. */
+  listAdExtensionAssociations?(accountId: string, kind: 'sitelink' | 'promotion', level: ExtensionReadLevel, entityIds: string[]): Promise<AdExtensionAttachment[]>;
+  /** Every extension of a kind in the account's library, attached or not. */
+  listAdExtensions?(accountId: string, kind: 'sitelink' | 'promotion'): Promise<AdExtensionInfo[]>;
   /** Every product id in the Merchant Center catalogue (lower case) with its title. */
   catalogItems?(accountId: string): Promise<Map<string, { id: string; title: string | null }>>;
   /** The customer's Microsoft Merchant Center stores (for Shopping campaigns). */

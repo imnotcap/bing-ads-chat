@@ -7,6 +7,7 @@ import { TableBlock } from '@/components/blocks/TableBlock';
 import { EASE } from '@/components/motion';
 import { cn } from '@/lib/utils';
 import type { ToolPart } from '@/stores/chat';
+import { plainError } from '@/ai/userErrors';
 
 function StatusIcon({ status }: { status: ToolPart['status'] }) {
   if (status === 'running' || status === 'streaming') return <Loader2 className="size-3.5 animate-spin text-brand" />;
@@ -23,6 +24,7 @@ function Step({ part, currency }: { part: ToolPart; currency: string }) {
   const [open, setOpen] = useState(false);
   const busy = part.status === 'running' || part.status === 'streaming';
   const expandable = !!part.preview?.rows.length || !!part.error || (!!part.input && Object.keys(part.input as object).length > 0);
+  const err = part.error ? plainError(part.error) : null;
   const secs = part.endedAt ? ((part.endedAt - part.startedAt) / 1000).toFixed(1).replace('.', ',') : null;
   return (
     <li className="relative">
@@ -38,7 +40,7 @@ function Step({ part, currency }: { part: ToolPart; currency: string }) {
           {busy ? <ShinyText>{part.label} …</ShinyText> : part.label}
         </span>
         {part.summary && !busy && <span className="truncate text-muted">· {part.summary}</span>}
-        {part.error && <span className="truncate text-negative/80">· {part.error}</span>}
+        {err && <span className="truncate text-negative/80">· {err.text}</span>}
         <span className="ml-auto flex items-center gap-2 pl-2 text-[11.5px] text-subtle">
           {secs && `${secs} s`}
           {expandable && <ChevronRight className={cn('size-3.5 transition-transform', open && 'rotate-90')} />}
@@ -57,7 +59,12 @@ function Step({ part, currency }: { part: ToolPart; currency: string }) {
               {part.preview && part.preview.rows.length > 0 && (
                 <TableBlock columns={part.preview.columns} rows={part.preview.rows} total={part.preview.total} currency={currency} maxHeight={260} dense />
               )}
-              {part.error && <div className="rounded-xl bg-negative-bg px-3 py-2 text-[12.5px] text-negative">{part.error}</div>}
+              {err && (
+                <div className="rounded-xl bg-negative-bg px-3 py-2 text-[12.5px] text-negative">
+                  {err.text}
+                  {err.technical && <div className="mt-1 text-[11.5px] text-negative/70" data-selectable>Microsofts besked: {err.technical}</div>}
+                </div>
+              )}
               <details className="text-[12px] text-muted">
                 <summary className="cursor-pointer select-none hover:text-ink">Teknisk input</summary>
                 <pre className="mt-1 max-h-48 overflow-auto rounded-xl bg-line-2 p-2.5 text-[11.5px] text-ink-2" data-selectable>
