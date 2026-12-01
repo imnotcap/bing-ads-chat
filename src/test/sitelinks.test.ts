@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { getTool, type ToolContext } from '@/ai/tools';
 import { findDuplicates, normUrl, sameLink } from '@/ai/tools/sitelinkSets';
+import { linkOf } from '@/ai/tools/extensionPlan';
 import { DemoBackend } from '@/bing/demo/backend';
 import type { AdExtensionAttachment, AdsBackend, NewAdExtension } from '@/bing/types';
 import { DEFAULT_SPEND_RULES } from '@/stores/settings';
@@ -25,7 +26,8 @@ function fake(library: { id: string; text: string; finalUrl: string; kind?: stri
       made.push(...ext);
       const ids = ext.map((e) => {
         const id = String(next++);
-        library.push({ id, text: e.kind === 'sitelink' ? e.text : e.item, finalUrl: e.finalUrl, kind: e.kind });
+        const l = linkOf(e);
+        library.push({ id, text: l.text, finalUrl: l.finalUrl ?? '', kind: e.kind });
         return id;
       });
       return { ids };
@@ -88,7 +90,7 @@ describe('add_sitelinks never adds the same link twice', () => {
       }),
       ctxOf(backend),
     );
-    expect(plan!.changes.map((l) => String(l.after))).toEqual(['Hæve-sænkeborde → https://inventarland.dk/borde (genbruger det eksisterende fra biblioteket)', 'Reoler → https://inventarland.dk/reoler']);
+    expect(plan!.changes.map((l) => String(l.after))).toEqual(['Hæve-sænkeborde → https://inventarland.dk/borde (genbruger den eksisterende fra biblioteket)', 'Reoler → https://inventarland.dk/reoler']);
     expect(plan!.notes!.join(' ')).toMatch(/Springes over.*"Stole".*samme side.*"reoler".*flere gange/);
     await execute();
     expect(made.map((m) => (m.kind === 'sitelink' ? m.text : ''))).toEqual(['Reoler']);
@@ -192,5 +194,66 @@ describe('promotions (Promoveringsaktiv)', () => {
   it('is one per item: two offers may share a page, but the same item is not added twice', () => {
     expect(sameLink({ text: 'Kontorstole', finalUrl: 'https://a.dk/tilbud' }, { text: 'Borde', finalUrl: 'https://a.dk/tilbud' }, 'promotion')).toBe(false);
     expect(sameLink({ text: 'Kontormøbler', finalUrl: 'https://a.dk/x' }, { text: 'kontormøbler', finalUrl: 'https://a.dk/y' }, 'promotion')).toBe(true);
+  });
+});
+
+describe('callouts and price extensions', () => {
+  beforeEach(() => DemoBackend.reset());
+
+  it('adds callouts, skips one the campaign has, reuses one from the library, and warns below two', async () => {
+    const lib = [
+      { id: '1', text: 'Fri fragt over 499 kr', finalUrl: '', kind: 'callout' },
+      { id: '2', text: '30 dages returret', finalUrl: '', kind: 'callout' },
+    ];
+    const { backend, made, calls } = fake(lib, [{ id: '1', level: 'Campaign', entityId: '101' }]);
+    const tool = write('add_callouts');
+    const { plan, execute } = await tool.plan(
+      tool.schema.parse({ campaignId: '101', callouts: [{ text: 'fri fragt over 499 kr' }, { text: '30 dages returret' }, { text: 'Dansk kundeservice' }], reason: 'x' }),
+      ctxOf(backend),
+    );
+    expect(plan!.changes.map((l) => String(l.after))).toEqual(['30 dages returret (genbruger den eksisterende fra biblioteket)', 'Dansk kundeservice']);
+    expect(plan!.notes!.join(' ')).toMatch(/den samme callout/);
+    await execute();
+    expect(made).toEqual([{ kind: 'callout', text: 'Dansk kundeservice', startDate: undefined, endDate: undefined }]);
+    expect(calls).toEqual(['set Campaign 2@101,900@101']);
+
+    const { backend: empty } = fake([], []);
+    const one = await tool.plan(tool.schema.parse({ scope: 'account', callouts: [{ text: 'Fri fragt' }], reason: 'x' }), ctxOf(empty));
+    expect(one.plan!.notes!.join(' ')).toMatch(/kontoen får kun 1 callout – Microsoft viser først callouts, når der er mindst 2/);
+  });
+
+  it('builds a price extension with 3 rows, shown in Danish on the card', async () => {
+    const { backend, made } = fake([], []);
+    const tool = write('add_price_extension');
+    const rows = [
+      { header: 'Kontorstole', description: 'Ergonomiske stole', price: 1499, qualifier: 'From', finalUrl: 'https://inventarland.dk/kontorstole' },
+      { header: 'Hæve-sænkeborde', description: 'Elektriske borde', price: 2999, qualifier: 'From', finalUrl: 'https://inventarland.dk/borde' },
+      { header: 'Reoler', description: 'Til kontor og lager', price: 799, finalUrl: 'https://inventarland.dk/reoler' },
+    ];
+    const { plan, execute } = await tool.plan(tool.schema.parse({ campaignId: '101', extensions: [{ type: 'ProductCategories', rows }], reason: 'x' }), ctxOf(backend));
+    expect(String(plan!.changes[0]!.after)).toBe('Produktkategorier: Kontorstole – fra 1.499 DKK (Ergonomiske stole) · Hæve-sænkeborde – fra 2.999 DKK (Elektriske borde) · Reoler – 799 DKK (Til kontor og lager)');
+    await execute();
+    expect(made[0]).toMatchObject({ kind: 'price', type: 'ProductCategories', language: 'Danish', currency: 'DKK' });
+  });
+
+  it('refuses fewer than 3 rows and two rows with the same header', async () => {
+    const tool = write('add_price_extension');
+    const row = (header: string) => ({ header, description: 'x', price: 1, finalUrl: 'https://a.dk' });
+    expect(tool.schema.safeParse({ campaignId: '101', extensions: [{ type: 'Brands', rows: [row('A'), row('B')] }], reason: 'x' }).success).toBe(false);
+    const { backend } = fake([], []);
+    await expect(tool.plan(tool.schema.parse({ campaignId: '101', extensions: [{ type: 'Brands', rows: [row('A'), row('a'), row('B')] }], reason: 'x' }), ctxOf(backend))).rejects.toThrow(/samme overskrift/);
+  });
+});
+
+describe('what Microsoft gets for a promotion', () => {
+  it('sends no currency with a percentage – only with an amount or "ved køb over"', async () => {
+    const { adExtensionJson } = await import('@/bing/live');
+    const base = { kind: 'promotion' as const, item: 'Tilbud på inventar', upTo: true, finalUrl: 'https://www.inventarland.dk/tilbud', language: 'Danish', currency: 'DKK', startDate: '2026-12-01', endDate: '2027-01-03' };
+    const pct = adExtensionJson({ ...base, percentOff: 66 });
+    expect(pct).toMatchObject({ Type: 'PromotionAdExtension', PercentOff: 66, DiscountModifier: 'UpTo', Language: 'Danish' });
+    expect(pct).not.toHaveProperty('CurrencyCode');
+    expect(pct).not.toHaveProperty('MoneyAmountOff');
+    expect(adExtensionJson({ ...base, amountOff: 500 })).toMatchObject({ MoneyAmountOff: 500, CurrencyCode: 'DKK' });
+    expect(adExtensionJson({ ...base, percentOff: 10, ordersOverAmount: 3000 })).toMatchObject({ PercentOff: 10, OrdersOverAmount: 3000, CurrencyCode: 'DKK' });
   });
 });

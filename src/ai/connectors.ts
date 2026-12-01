@@ -9,8 +9,9 @@ import type { Brand } from '@/components/brand/BrandIcon';
 import type { AnyTool } from './tools/context';
 import { ALL_TOOLS } from './tools';
 import { INVENTARLAND_TOOL_NAMES } from './tools/inventarland';
+import { META_TOOL_NAMES } from './tools/meta';
 
-export type ConnectorId = 'msads_read' | 'msads_write' | 'msads_api' | 'inventarland' | 'visuals' | 'web';
+export type ConnectorId = 'msads_read' | 'msads_write' | 'msads_api' | 'meta' | 'inventarland' | 'visuals' | 'web';
 
 export interface Connector {
   id: ConnectorId;
@@ -28,6 +29,7 @@ export const CONNECTORS: Connector[] = [
   { id: 'msads_read', label: 'Microsoft Advertising · data', description: 'Kampagner, søgeord, rapporter og forbrug', icon: Search, brand: 'microsoft_ads', defaultOn: true },
   { id: 'msads_write', label: 'Microsoft Advertising · ændringer', description: 'Budgetter, bud, søgeord, annoncer – du godkender hver ændring', icon: PenLine, brand: 'microsoft_ads', defaultOn: true },
   { id: 'msads_api', label: 'Avanceret API-adgang', description: 'Direkte kald til Microsoft Advertising REST API (kræver altid godkendelse)', icon: Terminal, brand: 'microsoft_ads', defaultOn: true },
+  { id: 'meta', label: 'Meta Ads · Facebook og Instagram', description: 'Forbrug, køb og ROAS – og pause, aktivering og budget, du godkender', icon: BarChart3, brand: 'meta', defaultOn: true },
   { id: 'inventarland', label: 'Inventarland · webshop', description: 'Webshoppens salg og produkter', icon: ShoppingBag, defaultOn: true },
   { id: 'visuals', label: 'Grafer og tabeller', description: 'Nøgletal, grafer og tabeller i svarene', icon: BarChart3, defaultOn: true },
   { id: 'web', label: 'Websøgning', description: 'Søg og læs på nettet: landingssider, priser, konkurrenter og trends (koster lidt ekstra pr. søgning)', icon: Globe, defaultOn: true, providers: ['anthropic'] },
@@ -42,6 +44,7 @@ export function connectorOf(tool: AnyTool): ConnectorId | null {
   if (ALWAYS.has(tool.name)) return null;
   if (tool.name === 'microsoft_ads_api') return 'msads_api';
   if (INVENTARLAND_TOOL_NAMES.has(tool.name)) return 'inventarland';
+  if (META_TOOL_NAMES.has(tool.name)) return 'meta';
   if (tool.kind === 'write') return 'msads_write';
   if (tool.kind === 'display') return DISPLAY_ALWAYS.has(tool.name) ? null : 'visuals';
   return 'msads_read';
