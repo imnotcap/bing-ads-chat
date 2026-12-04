@@ -58,3 +58,31 @@ describe('the assistant\'s Meta tools', () => {
     expect(out).toMatchObject({ perDay: { clicks: 60, purchases: 1.2, cpa: 250, roas: 4.8 }, breakEvenRoas: 2.86, dailyBudgetFor50PurchasesPerWeek: 1786, tiers70_20_10: { core: 7000, test: 2000, experiment: 1000 } });
   });
 });
+
+describe('the new Meta tools and the Meta guard', () => {
+  it('meta_tests and meta_copy_check read the account', async () => {
+    const t = await read('meta_tests');
+    const out = (await t.run(t.schema.parse({}), ctx)).result as { tests: { status: string }[]; themes: { theme: string }[] };
+    expect(out.tests).toHaveLength(1);
+    expect(out.themes.map((x) => x.theme)).toEqual(['visual', 'message', 'targeting', 'cta']);
+    const c = await read('meta_copy_check');
+    const cc = (await c.run(c.schema.parse({ adId: '30002' }), ctx)).result as { findings: { ok: boolean; text: string }[] };
+    expect(cc.findings.some((f) => !f.ok && /pris/.test(f.text))).toBe(true);
+  });
+  it('meta_create_ad_variant plans a new ad with the new texts, and leaves the old one', async () => {
+    const { getTool } = await import('@/ai/tools');
+    const t = getTool('meta_create_ad_variant')!;
+    if (t.kind !== 'write') throw new Error('x');
+    const { plan } = await t.plan(t.schema.parse({ sourceAdId: '30002', name: 'B – smertepunkt', body: 'Ondt i ryggen? Ergo Pro – 1.499 kr.', reason: 'Test' }), ctx);
+    expect(plan!.changes.map((l) => l.field)).toEqual(['Ny annonce i "Retargeting 30 d"', 'Primær tekst', 'Status']);
+    expect(plan!.changes[1]).toMatchObject({ before: 'Ergo Pro', after: 'Ondt i ryggen? Ergo Pro – 1.499 kr.' });
+    expect(plan!.increasesSpend).toBe(false);
+  });
+  it('the guard reports tired ads, limited learning, tracking and the monthly budget', async () => {
+    const { metaFindings } = await import('@/agents/meta');
+    const f = metaFindings({ fatigued: [{ id: '1', name: 'A', reasons: ['frekvens 5'] }], limited: [], tracking: null, monthSpend: 12000, daysElapsed: 10, daysInMonth: 30, monthlyBudget: 30000, warnAtPct: 80, currency: 'DKK' });
+    expect(f.map((x) => x.key)).toEqual(['fatigue:1', 'pacing:over']);
+    expect(f[1]!.severity).toBe('high');
+    expect(metaFindings({ fatigued: [], limited: [], tracking: null, monthSpend: 5000, daysElapsed: 10, daysInMonth: 30, monthlyBudget: 30000, warnAtPct: 80, currency: 'DKK' })).toEqual([]);
+  });
+});

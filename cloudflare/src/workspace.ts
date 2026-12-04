@@ -75,7 +75,7 @@ import { allPurchases, billingState, buyPack, initBilling, recordUsage } from '.
 import type { Directory } from './directory';
 import { PLANS, includedUsage, isPlanId } from '../../src/workspace/plans';
 import { MetaClient, MetaError, isMetaBreakdown } from './metaAds';
-import { PREVIEW_FORMATS, readFeedSample, readPreview, readSnapshot, type PreviewFormat } from './metaSnapshot';
+import { createAdVariant, duplicateAdset, PREVIEW_FORMATS, readAdLibrary, readAdsetDays, readDay, readFeedSample, readPreview, readProductRows, readSnapshot, type PreviewFormat } from './metaSnapshot';
 import { ConnectorError, daisyconAuthorizeUrl, daisyconExchange, emptyState, mergeInput, pkcePair, runTest, toSummary, type ConnState } from './connectors';
 
 export interface Env {
@@ -1263,6 +1263,39 @@ export class Workspace extends DurableObject<Env> {
         const set = id('productset');
         if (!set) return fail('Angiv produktsættet.', 400);
         return await cached(async () => ({ feed: await readFeedSample(client, set) }));
+      }
+      if (req.method === 'GET' && sub === 'adset-days') {
+        const r = range();
+        return await cached(async () => ({ rows: await readAdsetDays(client, r) }));
+      }
+      if (req.method === 'GET' && sub === 'day') {
+        const date = q.get('date') ?? '';
+        return await cached(async () => ({ day: await readDay(client, date) }));
+      }
+      if (req.method === 'GET' && sub === 'products') {
+        const r = range();
+        return await cached(async () => ({ products: await readProductRows(client, r) }));
+      }
+      if (req.method === 'GET' && sub === 'adlibrary') {
+        const terms = (q.get('q') ?? '').trim();
+        const pages = (q.get('pages') ?? '').split(',').map((x) => x.trim()).filter((x) => /^\d{3,25}$/.test(x));
+        const country = /^[A-Z]{2}$/.test(q.get('country') ?? '') ? q.get('country')! : 'DK';
+        return await cached(async () => ({ ads: await readAdLibrary(client, { terms, pageIds: pages, country }) }));
+      }
+      if (req.method === 'POST' && sub === 'ad-variant') {
+        const body = (await req.json()) as { sourceAdId?: string; name?: string; body?: string; title?: string; description?: string; status?: string };
+        const name = String(body.name ?? '').trim().slice(0, 200);
+        if (!name) return fail('Angiv et navn til annoncen.', 400);
+        const text = (v: unknown, max: number) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+        const res = await createAdVariant(client, { sourceAdId: String(body.sourceAdId ?? ''), name, body: text(body.body, 2200), title: text(body.title, 255), description: text(body.description, 255), status: body.status === 'ACTIVE' ? 'ACTIVE' : 'PAUSED' });
+        this.metaCache.clear();
+        return json({ ...res, object: await client.object(res.adId, 'ad'), changedBy: user.name });
+      }
+      if (req.method === 'POST' && sub === 'duplicate-adset') {
+        const body = (await req.json()) as { adsetId?: string; audienceId?: string; suffix?: string };
+        const res = await duplicateAdset(client, { adsetId: String(body.adsetId ?? ''), audienceId: body.audienceId ? String(body.audienceId) : undefined, suffix: typeof body.suffix === 'string' ? body.suffix.slice(0, 60) : undefined });
+        this.metaCache.clear();
+        return json({ ...res, object: await client.object(res.adsetId, 'adset'), changedBy: user.name });
       }
       if (req.method === 'GET' && sub === 'object') {
         const level = q.get('level');

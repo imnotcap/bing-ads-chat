@@ -309,3 +309,180 @@ export async function readFeedSample(client: MetaClient, productSetId: string): 
     })),
   };
 }
+
+/* ------------------------------------------- per day and per product ------------------------------------------- */
+
+export interface AdsetDay {
+  date: string;
+  adsetId: string;
+  spend: number;
+  impressions: number;
+  linkClicks: number;
+  purchases: number;
+  revenue: number;
+}
+
+/** Every ad set's numbers per day (Dagligt overblik with or without retargeting). */
+export async function readAdsetDays(client: MetaClient, range: Range): Promise<AdsetDay[]> {
+  const rows = await client.all<Json>(`${client.account}/insights`, {
+    level: 'adset',
+    time_range: JSON.stringify({ since: range.from, until: range.to }),
+    time_increment: '1',
+    fields: 'adset_id,spend,impressions,inline_link_clicks,actions,action_values',
+  });
+  return rows.map((r) => ({
+    date: str(r.date_start),
+    adsetId: str(r.adset_id),
+    spend: num(r.spend),
+    impressions: num(r.impressions),
+    linkClicks: num(r.inline_link_clicks),
+    purchases: pickAction(r.actions as never),
+    revenue: pickAction(r.action_values as never),
+  }));
+}
+
+export interface DayDetail {
+  date: string;
+  ads: { adId: string; name: string; adsetId: string; spend: number; purchases: number; revenue: number; linkClicks: number }[];
+  /** Catalog ads: which products sold (null when Meta gave no product breakdown). */
+  products: { product: string; spend: number; purchases: number; revenue: number }[] | null;
+}
+
+/** One day: the ads that spent and sold – and, for catalog ads, the products. */
+export async function readDay(client: MetaClient, date: string): Promise<DayDetail> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new MetaError('Ugyldig dato.', 'invalid');
+  const tr = JSON.stringify({ since: date, until: date });
+  const rows = await client.all<Json>(`${client.account}/insights`, { level: 'ad', time_range: tr, fields: 'ad_id,ad_name,adset_id,spend,inline_link_clicks,actions,action_values' });
+  const products = await readProductRows(client, { from: date, to: date }).catch(() => null);
+  return {
+    date,
+    ads: rows
+      .map((r) => ({ adId: str(r.ad_id), name: str(r.ad_name), adsetId: str(r.adset_id), spend: num(r.spend), purchases: pickAction(r.actions as never), revenue: pickAction(r.action_values as never), linkClicks: num(r.inline_link_clicks) }))
+      .sort((a, b) => b.revenue - a.revenue || b.spend - a.spend),
+    products,
+  };
+}
+
+/** Catalog ads per product (Meta's product_id breakdown – "retailer id, name"). */
+export async function readProductRows(client: MetaClient, range: Range): Promise<{ product: string; spend: number; purchases: number; revenue: number; linkClicks: number; impressions: number }[]> {
+  const rows = await client.all<Json>(`${client.account}/insights`, {
+    level: 'account',
+    time_range: JSON.stringify({ since: range.from, until: range.to }),
+    breakdowns: 'product_id',
+    fields: 'spend,impressions,inline_link_clicks,actions,action_values',
+  }, 10);
+  return rows
+    .map((r) => ({ product: str(r.product_id), spend: num(r.spend), impressions: num(r.impressions), linkClicks: num(r.inline_link_clicks), purchases: pickAction(r.actions as never), revenue: pickAction(r.action_values as never) }))
+    .filter((r) => r.product)
+    .sort((a, b) => b.spend - a.spend);
+}
+
+/* --------------------------------------------- Meta's ad library --------------------------------------------- */
+
+export interface LibraryAd {
+  id: string;
+  pageName: string;
+  pageId: string;
+  bodies: string[];
+  titles: string[];
+  descriptions: string[];
+  started?: string;
+  snapshotUrl?: string;
+  platforms: string[];
+  reachEu?: number;
+}
+
+/**
+ * Active ads in Meta's ad library (all ads shown in the EU are there, DSA). Needs an app with
+ * Ad Library API access (identity confirmed) – a clear message when the token has none.
+ */
+export async function readAdLibrary(client: MetaClient, query: { terms?: string; pageIds?: string[]; country: string }): Promise<LibraryAd[]> {
+  const params: Record<string, string> = {
+    ad_reached_countries: JSON.stringify([query.country]),
+    ad_active_status: 'ACTIVE',
+    ad_type: 'ALL',
+    fields: 'id,page_name,page_id,ad_creative_bodies,ad_creative_link_titles,ad_creative_link_descriptions,ad_delivery_start_time,ad_snapshot_url,publisher_platforms,eu_total_reach',
+    limit: '50',
+  };
+  if (query.pageIds?.length) params.search_page_ids = JSON.stringify(query.pageIds.slice(0, 10));
+  else if (query.terms) params.search_terms = query.terms.slice(0, 100);
+  else throw new MetaError('Angiv et søgeord eller en side.', 'invalid');
+  try {
+    const rows = await client.all<Json>('ads_archive', params, 2);
+    return rows.map((r) => ({
+      id: str(r.id),
+      pageName: str(r.page_name),
+      pageId: str(r.page_id),
+      bodies: arr<string>(r.ad_creative_bodies).map(str),
+      titles: arr<string>(r.ad_creative_link_titles).map(str),
+      descriptions: arr<string>(r.ad_creative_link_descriptions).map(str),
+      ...(r.ad_delivery_start_time ? { started: str(r.ad_delivery_start_time).slice(0, 10) } : {}),
+      ...(r.ad_snapshot_url ? { snapshotUrl: str(r.ad_snapshot_url) } : {}),
+      platforms: arr<string>(r.publisher_platforms).map(str),
+      ...(r.eu_total_reach !== undefined ? { reachEu: num(r.eu_total_reach) } : {}),
+    }));
+  } catch (e) {
+    if (e instanceof MetaError && (e.kind === 'auth' || e.kind === 'invalid'))
+      throw new MetaError(`Metas annoncebibliotek svarede ikke – appen skal have adgang til Ad Library API (identitetsbekræftelse på facebook.com/ID og "Ad Library API" i appens indstillinger). Meta: ${e.message}`, 'auth');
+    throw e;
+  }
+}
+
+/* ------------------------------------------------ changes ------------------------------------------------ */
+
+/**
+ * A new ad next to an existing one, with new texts (A/B test): the existing ad is not touched, so
+ * its learning goes on (Qwestyon: test without resetting the learning phase). Only single-image
+ * and single-video ads – a catalog, carousel or flexible creative is refused with the reason.
+ */
+export async function createAdVariant(
+  client: MetaClient,
+  input: { sourceAdId: string; name: string; body?: string; title?: string; description?: string; status: 'ACTIVE' | 'PAUSED' },
+): Promise<{ adId: string; creativeId: string }> {
+  if (!/^\d{5,25}$/.test(input.sourceAdId)) throw new MetaError('Ugyldigt annonce-id.', 'invalid');
+  const src = await client.get<Json>(input.sourceAdId, { fields: 'id,name,account_id,adset_id,creative{id,object_story_spec,url_tags}' });
+  if (str(src.account_id) !== client.account.slice(4)) throw new MetaError('Annoncen hører ikke til den forbundne annoncekonto.', 'invalid');
+  const creative = obj(src.creative);
+  const spec = obj(creative.object_story_spec);
+  const link = obj(spec.link_data);
+  const video = obj(spec.video_data);
+  if (!spec.page_id) throw new MetaError('Annoncens creative har ingen side (page_id) at bygge videre på – lav varianten i Ads Manager.', 'invalid');
+  if (arr(link.child_attachments).length > 1) throw new MetaError('Karruselannoncer kan ikke kopieres med nye tekster herfra – lav varianten i Ads Manager.', 'invalid');
+  if (!Object.keys(link).length && !Object.keys(video).length) throw new MetaError('Kun annoncer med ét billede eller én video kan få en tekstvariant herfra (katalog- og fleksible annoncer laves i Ads Manager).', 'invalid');
+  const newSpec: Json = { page_id: spec.page_id, ...(spec.instagram_user_id ? { instagram_user_id: spec.instagram_user_id } : {}), ...(spec.instagram_actor_id ? { instagram_actor_id: spec.instagram_actor_id } : {}) };
+  if (Object.keys(link).length) {
+    const { child_attachments: _c, ...rest } = link;
+    newSpec.link_data = { ...rest, ...(input.body !== undefined ? { message: input.body } : {}), ...(input.title !== undefined ? { name: input.title } : {}), ...(input.description !== undefined ? { description: input.description } : {}) };
+  } else {
+    newSpec.video_data = { ...video, ...(input.body !== undefined ? { message: input.body } : {}), ...(input.title !== undefined ? { title: input.title } : {}), ...(input.description !== undefined ? { link_description: input.description } : {}) };
+  }
+  const form = (o: Record<string, unknown>) => new URLSearchParams(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)]));
+  const created = await client.post<{ id?: string }>(`${client.account}/adcreatives`, form({ name: `${input.name} – creative`, object_story_spec: newSpec, ...(creative.url_tags ? { url_tags: str(creative.url_tags) } : {}) }));
+  if (!created.id) throw new MetaError('Meta oprettede ikke creativet.', 'api');
+  const ad = await client.post<{ id?: string }>(`${client.account}/ads`, form({ name: input.name, adset_id: str(src.adset_id), creative: { creative_id: created.id }, status: input.status }));
+  if (!ad.id) throw new MetaError('Meta oprettede ikke annoncen.', 'api');
+  return { adId: ad.id, creativeId: created.id };
+}
+
+/**
+ * A copy of an ad set with its ads (paused), optionally aimed at another custom audience – to
+ * take a winner to a new audience without touching the original.
+ */
+export async function duplicateAdset(client: MetaClient, input: { adsetId: string; audienceId?: string; suffix?: string }): Promise<{ adsetId: string }> {
+  if (!/^\d{5,25}$/.test(input.adsetId)) throw new MetaError('Ugyldigt annoncesæt-id.', 'invalid');
+  const src = await client.get<Json>(input.adsetId, { fields: 'id,account_id' });
+  if (str(src.account_id) !== client.account.slice(4)) throw new MetaError('Annoncesættet hører ikke til den forbundne annoncekonto.', 'invalid');
+  const res = await client.post<{ copied_adset_id?: string; ad_object_ids?: unknown }>(
+    `${input.adsetId}/copies`,
+    new URLSearchParams({ deep_copy: 'true', status_option: 'PAUSED', rename_options: JSON.stringify({ rename_suffix: input.suffix ?? ' – kopi', rename_strategy: 'ONLY_TOP_LEVEL_RENAME' }) }),
+  );
+  const id = str(res.copied_adset_id);
+  if (!id) throw new MetaError('Meta kopierede ikke annoncesættet.', 'api');
+  if (input.audienceId) {
+    if (!/^\d{5,25}$/.test(input.audienceId)) throw new MetaError('Ugyldigt målgruppe-id.', 'invalid');
+    const copy = await client.get<Json>(id, { fields: 'targeting' });
+    const targeting = { ...obj(copy.targeting), custom_audiences: [{ id: input.audienceId }] };
+    await client.post(`${id}`, new URLSearchParams({ targeting: JSON.stringify(targeting) }));
+  }
+  return { adsetId: id };
+}

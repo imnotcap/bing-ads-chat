@@ -76,6 +76,8 @@ export interface AgentSettings {
   periods: boolean;
   rejections: boolean;
   stock: boolean;
+  /** Meta-vagt: tired ads, limited learning, tracking and the monthly budget in Meta Ads. */
+  meta: boolean;
 }
 
 interface SettingsState {
@@ -110,7 +112,7 @@ interface SettingsState {
 export const useSettings = create<SettingsState>()(
   persist(
     (set) => ({
-      agents: { followUp: true, searchTerms: true, periods: true, rejections: true, stock: true },
+      agents: { followUp: true, searchTerms: true, periods: true, rejections: true, stock: true, meta: true },
       setAgents: (patch) => set((s) => ({ agents: { ...s.agents, ...patch } })),
       spend: DEFAULT_SPEND_RULES,
       ai: { model: 'claude-opus-5-5', effort: 'medium', showThinking: true, usdToDkk: 6.9, maxToolRounds: 30, enabledModels: [], customModels: [], connectors: {}, followUps: true, followUpOutlook: true, followUpMail: true },

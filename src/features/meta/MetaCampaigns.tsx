@@ -9,6 +9,9 @@ import type { MetaMetricsLite, MetaSnapshot } from '@/meta/types';
 import { fmtMoney, fmtNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { AdThumb } from './AdPreview';
+import { budgetPlan } from '@/meta/insights';
+import { Section } from './MetaShell';
+import { AskButton } from './shared';
 import { FatigueBadge, pctText, roasText, StageBadge, StatusDot } from './shared';
 
 function Numbers({ m, currency }: { m: MetaMetricsLite; currency: string }) {
@@ -35,8 +38,32 @@ export function MetaCampaigns({ s, views }: { s: MetaSnapshot; views: AdView[] }
     .map((c) => ({ c, m: metricsOfCampaign(s, c.id) }))
     .filter((x) => x.c.effectiveStatus === 'ACTIVE' || x.m.spend > 0)
     .sort((a, b) => Number(b.c.effectiveStatus === 'ACTIVE') - Number(a.c.effectiveStatus === 'ACTIVE') || b.m.spend - a.m.spend);
+  const plan = budgetPlan(s);
   return (
-    <div className="mt-5 overflow-hidden rounded-2xl border border-line bg-white">
+    <div className="mt-5 grid gap-5">
+      <Section
+        title="Budgetflyt"
+        description="Fra svage til stærke annoncesæt, der er ude af læringsfasen og har mindst 5 køb – højst 20 % af budgettet pr. flyt (Meta: store spring nulstiller læringen; Click Dream: skalér i trin)."
+        right={plan.moves.length ? <AskButton prompt={`Gennemgå budgetflyttet i Meta med meta_budget_plan for ${s.range.from} – ${s.range.to}, og foreslå det med update_meta på ét godkendelseskort – med ROAS-tallene som begrundelse.`} label="Flyt budgettet" variant="default" /> : null}
+      >
+        {plan.moves.length ? (
+          <ul className="grid gap-2 text-[12.5px]">
+            {plan.moves.map((m) => (
+              <li key={`${m.from.id}-${m.to.id}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-surface px-3 py-2">
+                <span className="font-medium text-ink">{fmtMoney(m.amount, cur, 0)}/dag</span>
+                <span className="text-muted">fra</span>
+                <span className="text-ink-2">{m.from.name} (ROAS {roasText(m.from.roas)})</span>
+                <span className="text-muted">→</span>
+                <span className="text-ink-2">{m.to.name} (ROAS {roasText(m.to.roas)})</span>
+              </li>
+            ))}
+            <li className="text-subtle">{plan.note}</li>
+          </ul>
+        ) : (
+          <p className="text-[12.5px] text-muted">{plan.note}</p>
+        )}
+      </Section>
+    <div className="overflow-hidden rounded-2xl border border-line bg-white">
       <table className="w-full">
         <thead>
           <tr className="text-left text-[12px] font-medium text-muted">
@@ -131,6 +158,7 @@ export function MetaCampaigns({ s, views }: { s: MetaSnapshot; views: AdView[] }
           ))}
         </tbody>
       </table>
+    </div>
     </div>
   );
 }

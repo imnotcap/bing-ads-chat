@@ -10,6 +10,8 @@ import { Segmented } from '@/components/ui/controls';
 import { Dialog } from '@/components/ui/overlays';
 import { cpa, cvr, linkCtr, roas, STAGE_LABEL, type AdView } from '@/meta/analysis';
 import { ruleById, SOURCE_NAME } from '@/meta/knowledge';
+import { copyCheck } from '@/meta/insights';
+import { CheckCircle2 } from '@/components/icons';
 import { fmtMoney, fmtNumber } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { AdPreview, AdThumb, ctaLabel } from './AdPreview';
@@ -98,6 +100,20 @@ function AdDetail({ v, page, currency }: { v: AdView; page: string; currency: st
           </div>
         )}
 
+        {c && (c.body || c.title) && (
+          <div className="rounded-xl border border-line p-3 text-[12.5px]">
+            <div className="font-medium text-ink">Tekst-tjek mod playbooken</div>
+            <ul className="mt-1.5 grid gap-1">
+              {copyCheck(c, v.stage).map((f) => (
+                <li key={f.text} className="flex items-start gap-1.5">
+                  {f.ok ? <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-positive" /> : <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />}
+                  <span className={f.ok ? 'text-muted' : 'text-ink-2'}>{f.text}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {flags.length > 0 && (
           <div className="grid gap-2">
             {flags.map((f) => {
@@ -143,6 +159,12 @@ function AdDetail({ v, page, currency }: { v: AdView; page: string; currency: st
             prompt={`Vurdér Meta-annoncen "${v.ad.name}" (id ${v.ad.id}) med meta_creatives og meta_knowledge (creative, placeringer, træthed): tekster, billede, CTA, 9:16, landingsside, tal mod perioden før og Metas diagnoser. Giv konkrete forbedringer efter playbooken – og en A/B-test, vi kan køre. Ændringer kun på godkendelseskort.`}
             label="Få feedback på annoncen"
           />
+          {c && (c.format === 'image' || c.format === 'video') && (
+            <AskButton
+              prompt={`Skriv en ny tekstvariant til Meta-annoncen "${v.ad.name}" (id ${v.ad.id}) som A/B-test: tjek de nuværende tekster med meta_copy_check, brug meta_knowledge (creative, testing), og skriv én variant, der kun ændrer én ting (fx smertepunkt i stedet for fordel). Tjek varianten med meta_copy_check, og lav den som ny annonce i samme annoncesæt med meta_create_ad_variant (pauset) – på godkendelseskort.`}
+              label="Skriv en testvariant"
+            />
+          )}
         </div>
       </div>
     </div>
@@ -179,6 +201,12 @@ export function MetaAds({ views, page, currency }: { views: AdView[]; page: stri
           ]}
         />
         <span className="text-[12.5px] text-muted">{shown.length} annoncer · sorteret efter forbrug</span>
+        <div className="ml-auto">
+          <AskButton
+            prompt="Lav et creative-brief til Meta Ads: brug meta_creatives, meta_audit og meta_knowledge (creative, catalog, placements, structure). Skriv tre sæt tekster – til fremmede (smertepunkt + løsning, stærkt første indtryk), bekendte (fordele og features, social proof) og kunder (nyheder og eksklusive tilbud) – med primær tekst (de vigtigste ord inden for 125 tegn), overskrift (højst 40) og beskrivelse (højst 30), forslag til billede/video (9:16 og 1:1, sikker zone) og knap. Tjek hvert sæt med meta_copy_check."
+            label="Lav creative-brief"
+          />
+        </div>
       </div>
 
       {shown.length === 0 ? (

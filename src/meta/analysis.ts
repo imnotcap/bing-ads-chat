@@ -419,6 +419,23 @@ export function audit(s: MetaSnapshot, feed?: MetaFeedSample | null): Audit {
     }),
   );
 
+  // Prospecting that also reaches buyers.
+  const subtypeOf = new Map((aud ?? []).map((x) => [x.id, x.subtype]));
+  const strangerSets = liveSets.filter((a) => FRIEND[stageOf(a, aud, s.campaigns.find((c) => c.id === a.campaignId))] === 'strangers');
+  const noExclusion = strangerSets.filter((a) => !a.targeting.excludedAudiences.some((x) => /k[øo]b(er|t)?|kunde|customer|purchas|buyer/i.test(x.name) || ['CUSTOM', 'OFFLINE_CONVERSION'].includes(subtypeOf.get(x.id) ?? '')));
+  checks.push(
+    check({
+      id: 'exclude_buyers',
+      ruleId: 'exclude_buyers',
+      title: 'Købere udelukket fra prospektering',
+      status: !strangerSets.length ? 'unknown' : noExclusion.length ? 'warn' : 'pass',
+      detail: !strangerSets.length ? 'Ingen aktive prospekterings-annoncesæt.' : noExclusion.length ? `${n(noExclusion.length, 'prospekterings-annoncesæt', 'prospekterings-annoncesæt')} udelukker ikke købere/kunder – I betaler for at vise "kom og køb" til dem, der lige har købt.` : 'Prospektering udelukker købere.',
+      items: noExclusion.map((a) => ({ id: a.id, name: a.name })),
+      spendAtStake: noExclusion.reduce((t, a) => t + metricsOfAdset(s, a.id).spend, 0) * 0.05,
+      lever: 'efficiency',
+    }),
+  );
+
   // Budget tiers.
   const tiers = tierSplit(s);
   checks.push(
@@ -595,6 +612,8 @@ export interface AbResult {
   b: { rate: number | null; roas: number | null; cpa: number | null };
   pValue: number | null;
   winner: 'a' | 'b' | null;
+  /** Enough time (≈ two weeks) and events to call it. */
+  enough: boolean;
   verdict: string;
 }
 
@@ -615,5 +634,5 @@ export function abTest(a: MetaAdMetrics, b: MetaAdMetrics, days: number, metric:
         : winner
           ? `${winner === 'a' ? 'A' : 'B'} vinder på ${metric === 'ctr' ? 'klikrate' : 'konverteringsrate'} (p = ${p!.toFixed(3).replace('.', ',')}).${days < 14 ? ' Lad den køre de to uger ud for at være sikker.' : ''}`
           : `Ingen sikker forskel (p = ${p === null ? '–' : p.toFixed(2).replace('.', ',')}). Lad den køre, eller test en større forskel.`;
-  return { metric, a: { rate: ra, roas: roas(a), cpa: cpa(a) }, b: { rate: rb, roas: roas(b), cpa: cpa(b) }, pValue: p, winner, verdict };
+  return { metric, a: { rate: ra, roas: roas(a), cpa: cpa(a) }, b: { rate: rb, roas: roas(b), cpa: cpa(b) }, pValue: p, winner, enough: days >= 14 && enoughEvents, verdict };
 }

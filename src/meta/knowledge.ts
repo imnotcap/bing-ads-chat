@@ -70,7 +70,8 @@ export type MetaCheckId =
   | 'relevance'
   | 'tracking'
   | 'cta_test'
-  | 'learning_budget';
+  | 'learning_budget'
+  | 'exclude_buyers';
 
 export const META_RULES: MetaRule[] = [
   /* ---------------------------------- structure & funnel ---------------------------------- */
@@ -175,6 +176,7 @@ export const META_RULES: MetaRule[] = [
     rule: 'Udeluk nylige købere og nuværende kunder fra prospektering (og fra tilbud, de ikke skal se).',
     why: 'Ellers betaler I for at vise "kom og køb" til dem, der lige har købt.',
     source: 'PRAKSIS',
+    check: 'exclude_buyers',
   },
 
   /* --------------------------------------- creative --------------------------------------- */
