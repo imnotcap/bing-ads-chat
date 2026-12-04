@@ -107,3 +107,19 @@ export const META_STATUS_DA: Record<string, string> = {
 };
 
 export const metaStatus = (s: string) => META_STATUS_DA[s] ?? s;
+
+/* -------------------------------------------- snapshot -------------------------------------------- */
+
+export type { MetaSnapshot, MetaFeedSample } from './types';
+import type { MetaFeedSample, MetaSnapshot } from './types';
+
+/** The whole account for a period (campaigns, ad sets, ads with creatives, audiences, days) – kept 5 min by the Worker. */
+export const metaSnapshot = (period: Period, refresh = false) => api<{ snapshot: MetaSnapshot; fetchedAt: number }>(`/workspace/meta/snapshot?${qs({ ...period, refresh })}`);
+
+export type MetaPreviewFormat = 'MOBILE_FEED_STANDARD' | 'INSTAGRAM_STANDARD' | 'INSTAGRAM_STORY' | 'INSTAGRAM_REELS' | 'FACEBOOK_STORY_MOBILE' | 'FACEBOOK_REELS_MOBILE' | 'DESKTOP_FEED_STANDARD';
+
+/** Meta's own preview of an ad in a placement: an iframe address on facebook.com (null when Meta gave none). */
+export const metaPreview = (adId: string, format: MetaPreviewFormat) => api<{ src: string | null }>(`/workspace/meta/preview?${qs({ ad: adId, format })}`);
+
+/** A product set's first 100 products (the feed check) – needs access to the catalog. */
+export const metaFeed = (productSetId: string) => api<{ feed: MetaFeedSample }>(`/workspace/meta/feed?${qs({ productset: productSetId })}`);

@@ -20,13 +20,13 @@ import { defineRead, defineWrite } from './context';
 
 export const META_TOOL_NAMES = new Set(['meta_performance', 'meta_daily', 'meta_breakdown', 'update_meta']);
 
-const PRESETS = ['today', 'yesterday', 'last7', 'last14', 'last30', 'thisMonth', 'lastMonth', 'last90'] as const;
-const period = {
+export const PRESETS = ['today', 'yesterday', 'last7', 'last14', 'last30', 'thisMonth', 'lastMonth', 'last90'] as const;
+export const period = {
   preset: z.enum(PRESETS).optional().describe('Default: the chat\'s period.'),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 };
-function rangeOf(input: { preset?: DatePreset; from?: string; to?: string }, fallback: DatePreset) {
+export function rangeOf(input: { preset?: DatePreset; from?: string; to?: string }, fallback: DatePreset) {
   if (input.from && input.to) return { range: { from: input.from, to: input.to }, label: `${input.from} – ${input.to}` };
   const p = input.preset ?? fallback;
   return { range: presetRange(p), label: DATE_PRESET_LABELS[p] };

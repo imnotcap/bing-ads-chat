@@ -75,6 +75,7 @@ import { allPurchases, billingState, buyPack, initBilling, recordUsage } from '.
 import type { Directory } from './directory';
 import { PLANS, includedUsage, isPlanId } from '../../src/workspace/plans';
 import { MetaClient, MetaError, isMetaBreakdown } from './metaAds';
+import { PREVIEW_FORMATS, readFeedSample, readPreview, readSnapshot, type PreviewFormat } from './metaSnapshot';
 import { ConnectorError, daisyconAuthorizeUrl, daisyconExchange, emptyState, mergeInput, pkcePair, runTest, toSummary, type ConnState } from './connectors';
 
 export interface Env {
@@ -1246,6 +1247,22 @@ export class Workspace extends DurableObject<Env> {
         if (!isMetaBreakdown(by)) return fail('Ukendt opdeling.', 400);
         const r = range();
         return await cached(async () => ({ rows: await client.breakdown(r, by, id('campaign')) }));
+      }
+      if (req.method === 'GET' && sub === 'snapshot') {
+        const r = range();
+        return await cached(async () => ({ snapshot: await readSnapshot(client, r) }));
+      }
+      if (req.method === 'GET' && sub === 'preview') {
+        const format = q.get('format') ?? 'MOBILE_FEED_STANDARD';
+        if (!(PREVIEW_FORMATS as readonly string[]).includes(format)) return fail('Ukendt placering.', 400);
+        const ad = id('ad');
+        if (!ad) return fail('Angiv annoncen.', 400);
+        return await cached(async () => ({ src: await readPreview(client, ad, format as PreviewFormat) }));
+      }
+      if (req.method === 'GET' && sub === 'feed') {
+        const set = id('productset');
+        if (!set) return fail('Angiv produktsættet.', 400);
+        return await cached(async () => ({ feed: await readFeedSample(client, set) }));
       }
       if (req.method === 'GET' && sub === 'object') {
         const level = q.get('level');

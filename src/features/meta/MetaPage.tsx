@@ -1,132 +1,53 @@
 /**
- * Dashboard → Meta Ads: Facebook and Instagram at a glance – spend, purchases, revenue and ROAS
- * for a period, per campaign, with each campaign's ad sets one click away. Read through the
- * workspace's Meta Ads connection (src/meta/api.ts). Changes (pause, activate, budget) go through
- * the assistant, with an approval card – this page only shows.
+ * Dashboard → Meta Ads: Facebook and Instagram, read like a specialist would.
+ * - Overblik: the period against the one before, per day, health score and the three things to
+ *   do first, the funnel and the 70/20/10 budget.
+ * - Kampagner: campaigns → ad sets (funnel stage, learning phase) → ads.
+ * - Annoncer: every ad as a card with its image, and a preview in the feed and in Stories/Reels
+ *   (with Instagram's zones) next to Meta's own preview.
+ * - Sundhedstjek: every check against the team's playbook (src/meta/knowledge.ts), with evidence.
+ * One snapshot of the account per period (src/meta/api.ts → the Worker), analysed in
+ * src/meta/analysis.ts – the same the assistant's Meta tools use. Changes go through the assistant
+ * (approval card); this page only shows.
  */
 import { motion } from 'motion/react';
-import { Fragment, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Info, Loader2, Plug, RefreshCw } from '@/components/icons';
+import { Info, Loader2, Plug, RefreshCw } from '@/components/icons';
 import { pageTransition } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { Segmented } from '@/components/ui/controls';
-import { derived, metaObjects, metaStatus, type MetaMetrics, type MetaObject } from '@/meta/api';
-import { DATE_PRESET_LABELS, fmtMoney, fmtNumber, presetRange, type DatePreset } from '@/lib/format';
+import { adViews, audit } from '@/meta/analysis';
+import { metaSnapshot } from '@/meta/api';
+import { DATE_PRESET_LABELS, fmtRelative, presetRange, type DatePreset } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
 import { useUi } from '@/stores/ui';
+import { MetaAds } from './MetaAds';
+import { MetaCampaigns } from './MetaCampaigns';
+import { MetaHealth } from './MetaHealth';
+import { MetaOverview } from './MetaOverview';
 
-type Preset = Extract<DatePreset, 'last7' | 'last30' | 'thisMonth' | 'lastMonth' | 'last90'>;
-const PRESETS: Preset[] = ['last7', 'last30', 'thisMonth', 'lastMonth', 'last90'];
-
-const sum = (list: MetaMetrics[]): MetaMetrics =>
-  list.reduce((a, m) => ({ spend: a.spend + m.spend, impressions: a.impressions + m.impressions, clicks: a.clicks + m.clicks, reach: a.reach + m.reach, purchases: a.purchases + m.purchases, revenue: a.revenue + m.revenue, linkClicks: a.linkClicks + m.linkClicks }), {
-    spend: 0,
-    impressions: 0,
-    clicks: 0,
-    reach: 0,
-    purchases: 0,
-    revenue: 0,
-    linkClicks: 0,
-  });
-
-const roasText = (v: number | null) => (v === null ? '–' : `${v.toFixed(2).replace('.', ',')}x`);
-const pctText = (v: number | null) => (v === null ? '–' : `${(v * 100).toFixed(2).replace('.', ',')} %`);
-
-function StatusDot({ status }: { status: string }) {
-  const active = status === 'ACTIVE';
-  return (
-    <span className={cn('inline-flex items-center gap-1.5 text-[12px]', active ? 'text-positive' : 'text-muted')}>
-      <span className={cn('size-1.5 rounded-full', active ? 'bg-positive' : 'bg-subtle')} />
-      {metaStatus(status)}
-    </span>
-  );
-}
-
-function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
-  return (
-    <div className="rounded-2xl border border-line bg-white p-4">
-      <div className="text-[12.5px] font-medium text-muted">{label}</div>
-      <div className="mt-1.5 text-[24px] font-semibold tracking-[-0.02em] text-ink">{value}</div>
-      {sub && <div className="mt-0.5 text-[12px] text-subtle">{sub}</div>}
-    </div>
-  );
-}
-
-function Row({ o, currency, depth, open, onToggle }: { o: MetaObject; currency: string; depth: number; open?: boolean; onToggle?: () => void }) {
-  const d = derived(o.metrics);
-  const budget = o.dailyBudget !== null ? `${fmtMoney(o.dailyBudget, currency, 0)}/dag` : o.lifetimeBudget !== null ? `${fmtMoney(o.lifetimeBudget, currency, 0)} i alt` : depth ? '–' : 'På annoncesæt';
-  return (
-    <tr className={cn('border-t border-line', onToggle && 'cursor-pointer hover:bg-line-2/60', depth && 'bg-surface/60')} onClick={onToggle}>
-      <td className="py-2.5 pl-4 pr-3">
-        <div className="flex items-center gap-2" style={{ paddingLeft: depth * 22 }}>
-          {onToggle ? <ChevronRight className={cn('size-3.5 shrink-0 text-subtle transition-transform', open && 'rotate-90')} /> : <span className="w-3.5" />}
-          <div className="min-w-0">
-            <div className="truncate text-[13.5px] font-medium text-ink">{o.name}</div>
-            <StatusDot status={o.effectiveStatus} />
-          </div>
-        </div>
-      </td>
-      <td className="px-3 text-right text-[13px] text-ink-2">{budget}</td>
-      <td className="px-3 text-right text-[13px] tabular-nums text-ink">{fmtMoney(o.metrics.spend, currency, 0)}</td>
-      <td className="px-3 text-right text-[13px] tabular-nums text-ink-2">{fmtNumber(o.metrics.purchases)}</td>
-      <td className="px-3 text-right text-[13px] tabular-nums text-ink-2">{fmtMoney(o.metrics.revenue, currency, 0)}</td>
-      <td className={cn('px-3 text-right text-[13px] font-medium tabular-nums', d.roas === null ? 'text-subtle' : d.roas >= 3 ? 'text-positive' : d.roas < 1 ? 'text-negative' : 'text-ink')}>{roasText(d.roas)}</td>
-      <td className="px-3 text-right text-[13px] tabular-nums text-ink-2">{d.cpa === null ? '–' : fmtMoney(d.cpa, currency, 0)}</td>
-      <td className="py-2.5 pl-3 pr-4 text-right text-[13px] tabular-nums text-ink-2">{pctText(d.ctr)}</td>
-    </tr>
-  );
-}
-
-function AdSets({ campaignId, range, currency }: { campaignId: string; range: { from: string; to: string }; currency: string }) {
-  const q = useQuery({ queryKey: ['meta', 'adsets', campaignId, range.from, range.to], queryFn: () => metaObjects('adset', range, { campaignId }), staleTime: 5 * 60_000 });
-  if (q.isLoading)
-    return (
-      <tr className="border-t border-line bg-surface/60">
-        <td colSpan={8} className="py-3 pl-12 text-[12.5px] text-muted">
-          <Loader2 className="mr-1.5 inline size-3.5 animate-spin" /> Henter annoncesæt …
-        </td>
-      </tr>
-    );
-  if (q.error)
-    return (
-      <tr className="border-t border-line bg-surface/60">
-        <td colSpan={8} className="py-3 pl-12 text-[12.5px] text-negative">{errorMessage(q.error)}</td>
-      </tr>
-    );
-  const list = [...(q.data?.objects ?? [])].sort((a, b) => b.metrics.spend - a.metrics.spend);
-  if (!list.length)
-    return (
-      <tr className="border-t border-line bg-surface/60">
-        <td colSpan={8} className="py-3 pl-12 text-[12.5px] text-muted">Ingen annoncesæt.</td>
-      </tr>
-    );
-  return (
-    <>
-      {list.map((o) => (
-        <Row key={o.id} o={o} currency={currency} depth={1} />
-      ))}
-    </>
-  );
-}
+type Preset = Extract<DatePreset, 'last7' | 'last14' | 'last30' | 'thisMonth' | 'lastMonth' | 'last90'>;
+const PRESETS: Preset[] = ['last7', 'last14', 'last30', 'thisMonth', 'lastMonth', 'last90'];
+type Tab = 'overview' | 'campaigns' | 'ads' | 'health';
 
 export function MetaPage() {
   const [preset, setPreset] = useState<Preset>('last30');
+  const [tab, setTab] = useState<Tab>('overview');
   const range = useMemo(() => presetRange(preset), [preset]);
-  const [open, setOpen] = useState<Set<string>>(new Set());
   const [refresh, setRefresh] = useState(0);
   const q = useQuery({
-    queryKey: ['meta', 'campaigns', range.from, range.to, refresh],
-    queryFn: () => metaObjects('campaign', range, {}, refresh > 0),
+    queryKey: ['meta', 'snapshot', range.from, range.to, refresh],
+    queryFn: () => metaSnapshot(range, refresh > 0),
     staleTime: 5 * 60_000,
     retry: false,
   });
   const go = useUi((s) => s.go);
-  const currency = q.data?.account.currency ?? 'DKK';
-  const campaigns = useMemo(() => [...(q.data?.objects ?? [])].sort((a, b) => Number(b.effectiveStatus === 'ACTIVE') - Number(a.effectiveStatus === 'ACTIVE') || b.metrics.spend - a.metrics.spend), [q.data]);
-  const total = sum(campaigns.map((c) => c.metrics));
-  const t = derived(total);
+  const s = q.data?.snapshot;
+  const views = useMemo(() => (s ? adViews(s) : []), [s]);
+  const a = useMemo(() => (s ? audit(s) : null), [s]);
   const notConnected = q.error && /ikke forbundet|arkiveret/i.test(errorMessage(q.error));
+  const attention = a ? a.checks.filter((c) => c.status === 'fail').length : 0;
 
   return (
     <motion.div {...pageTransition} className="flex min-w-0 flex-1 flex-col overflow-y-auto">
@@ -134,13 +55,28 @@ export function MetaPage() {
         <header>
           <h1 className="text-[28px] font-semibold tracking-[-0.03em] text-ink">Meta Ads</h1>
           <p className="mt-1 max-w-[860px] text-[14px] text-muted">
-            Facebook og Instagram: forbrug, køb og ROAS pr. kampagne{q.data ? ` – ${q.data.account.name}` : ''}. Klik på en kampagne for dens annoncesæt. Pause, aktivering og budget ændres via chatten, hvor du godkender hver ændring.
+            Facebook og Instagram{s ? ` – ${s.account.name}` : ''}: resultater, tragt, annoncer med forhåndsvisning og et sundhedstjek mod teamets playbook. Pause, aktivering og budget ændres via chatten, hvor du godkender hver ændring.
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Segmented
+              size="sm"
+              layoutId="meta-tab"
+              value={tab}
+              onChange={setTab}
+              options={[
+                { value: 'overview', label: 'Overblik' },
+                { value: 'campaigns', label: 'Kampagner' },
+                { value: 'ads', label: 'Annoncer' },
+                { value: 'health', label: attention ? `Sundhedstjek (${attention})` : 'Sundhedstjek' },
+              ]}
+            />
             <Segmented size="sm" layoutId="meta-period" value={preset} onChange={setPreset} options={PRESETS.map((p) => ({ value: p, label: DATE_PRESET_LABELS[p] }))} />
-            <Button variant="secondary" size="sm" className="ml-auto" onClick={() => setRefresh((n) => n + 1)} disabled={q.isFetching}>
-              <RefreshCw className={cn(q.isFetching && 'animate-spin')} /> Opdatér
-            </Button>
+            <div className="ml-auto flex items-center gap-2">
+              {q.data && <span className="text-[12px] text-subtle">Hentet {fmtRelative(q.data.fetchedAt)}</span>}
+              <Button variant="secondary" size="sm" onClick={() => setRefresh((n) => n + 1)} disabled={q.isFetching}>
+                <RefreshCw className={cn(q.isFetching && 'animate-spin')} /> Opdatér
+              </Button>
+            </div>
           </div>
         </header>
 
@@ -157,67 +93,22 @@ export function MetaPage() {
           </div>
         ) : q.error ? (
           <div className="mt-6 rounded-2xl border border-negative/30 bg-negative-bg px-4 py-3 text-[13px] text-negative">{errorMessage(q.error)}</div>
+        ) : !s || !a ? (
+          <div className="mt-16 text-center text-[13px] text-muted">
+            <Loader2 className="mr-1.5 inline size-4 animate-spin" /> Henter kampagner, annoncer og målgrupper fra Meta …
+          </div>
         ) : (
           <>
-            <section className="mt-6 grid grid-cols-2 gap-3 lg:grid-cols-5">
-              <Kpi label="Forbrug" value={q.data ? fmtMoney(total.spend, currency, 0) : '…'} sub={`${fmtNumber(total.impressions)} visninger`} />
-              <Kpi label="Køb" value={q.data ? fmtNumber(total.purchases) : '…'} sub={t.cpa === null ? undefined : `${fmtMoney(t.cpa, currency, 0)} pr. køb`} />
-              <Kpi label="Konv.værdi" value={q.data ? fmtMoney(total.revenue, currency, 0) : '…'} />
-              <Kpi label="ROAS" value={q.data ? roasText(t.roas) : '…'} />
-              <Kpi label="Klik" value={q.data ? fmtNumber(total.clicks) : '…'} sub={t.ctr === null ? undefined : `CTR ${pctText(t.ctr)} · CPC ${t.cpc === null ? '–' : fmtMoney(t.cpc, currency, 2)}`} />
-            </section>
-
-            <div className="mt-5 overflow-hidden rounded-2xl border border-line bg-white">
-              <table className="w-full">
-                <thead>
-                  <tr className="text-left text-[12px] font-medium text-muted">
-                    <th className="py-2.5 pl-4 pr-3 font-medium">Kampagne</th>
-                    <th className="px-3 text-right font-medium">Budget</th>
-                    <th className="px-3 text-right font-medium">Forbrug</th>
-                    <th className="px-3 text-right font-medium">Køb</th>
-                    <th className="px-3 text-right font-medium">Konv.værdi</th>
-                    <th className="px-3 text-right font-medium">ROAS</th>
-                    <th className="px-3 text-right font-medium">Pr. køb</th>
-                    <th className="py-2.5 pl-3 pr-4 text-right font-medium">CTR</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {q.isLoading && (
-                    <tr className="border-t border-line">
-                      <td colSpan={8} className="py-6 text-center text-[13px] text-muted">
-                        <Loader2 className="mr-1.5 inline size-4 animate-spin" /> Henter fra Meta …
-                      </td>
-                    </tr>
-                  )}
-                  {!q.isLoading && !campaigns.length && (
-                    <tr className="border-t border-line">
-                      <td colSpan={8} className="py-6 text-center text-[13px] text-muted">Ingen kampagner i annoncekontoen.</td>
-                    </tr>
-                  )}
-                  {campaigns.map((c) => (
-                    <Fragment key={c.id}>
-                      <Row
-                        o={c}
-                        currency={currency}
-                        depth={0}
-                        open={open.has(c.id)}
-                        onToggle={() =>
-                          setOpen((s) => {
-                            const n = new Set(s);
-                            if (n.has(c.id)) n.delete(c.id);
-                            else n.add(c.id);
-                            return n;
-                          })
-                        }
-                      />
-                      {open.has(c.id) && <AdSets campaignId={c.id} range={range} currency={currency} />}
-                    </Fragment>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <p className="mt-3 flex items-start gap-2 text-[12.5px] text-muted">
-              <Info className="mt-0.5 size-3.5 shrink-0" /> Køb og konverteringsværdi er Metas egne tal (pixel/Conversions API og Metas attribueringsindstilling) – ikke webshoppens ordrer, og ikke direkte sammenlignelige med Microsofts konverteringer. Periode: {range.from} – {range.to}.
+            {tab === 'overview' && <MetaOverview s={s} a={a} />}
+            {tab === 'campaigns' && <MetaCampaigns s={s} views={views} />}
+            {tab === 'ads' && <MetaAds views={views} page={s.account.name} currency={s.account.currency} />}
+            {tab === 'health' && <MetaHealth a={a} />}
+            <p className="mt-4 flex items-start gap-2 text-[12.5px] text-muted">
+              <Info className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                Køb og konverteringsværdi er Metas egne tal (pixel/Conversions API og Metas attribuering) – ikke webshoppens ordrer. Periode {s.range.from} – {s.range.to}, sammenlignet med {s.previous.from} – {s.previous.to}.
+                {s.notes.length ? ` ${s.notes.join(' ')}` : ''}
+              </span>
             </p>
           </>
         )}
