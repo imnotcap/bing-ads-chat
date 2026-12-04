@@ -129,13 +129,14 @@ function newCard(boardId: string, listId: string, title: string, memberId: strin
 }
 
 export const AGENT_BOARD = 'b_agents';
-export type AgentLabel = 'followup' | 'searchterms' | 'period' | 'rejections' | 'stock';
+export type AgentLabel = 'followup' | 'searchterms' | 'period' | 'rejections' | 'stock' | 'meta';
 export const AGENT_LABELS: Record<AgentLabel, { name: string; color: LabelColor }> = {
   followup: { name: 'Opfølgning', color: 'teal' },
   searchterms: { name: 'Søgetermer', color: 'orange' },
   period: { name: 'Periode', color: 'purple' },
   rejections: { name: 'Afvisninger', color: 'red' },
   stock: { name: 'Lager', color: 'yellow' },
+  meta: { name: 'Meta', color: 'blue' },
 };
 
 function isoDay(offset: number) {

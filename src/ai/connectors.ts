@@ -10,6 +10,8 @@ import type { AnyTool } from './tools/context';
 import { ALL_TOOLS } from './tools';
 import { INVENTARLAND_TOOL_NAMES } from './tools/inventarland';
 import { META_TOOL_NAMES } from './tools/meta';
+import { META_EXPERT_TOOL_NAMES } from './tools/metaExpert';
+import { META_MORE_TOOL_NAMES } from './tools/metaMore';
 
 export type ConnectorId = 'msads_read' | 'msads_write' | 'msads_api' | 'meta' | 'inventarland' | 'visuals' | 'web';
 
@@ -44,7 +46,7 @@ export function connectorOf(tool: AnyTool): ConnectorId | null {
   if (ALWAYS.has(tool.name)) return null;
   if (tool.name === 'microsoft_ads_api') return 'msads_api';
   if (INVENTARLAND_TOOL_NAMES.has(tool.name)) return 'inventarland';
-  if (META_TOOL_NAMES.has(tool.name)) return 'meta';
+  if (META_TOOL_NAMES.has(tool.name) || META_EXPERT_TOOL_NAMES.has(tool.name) || META_MORE_TOOL_NAMES.has(tool.name)) return 'meta';
   if (tool.kind === 'write') return 'msads_write';
   if (tool.kind === 'display') return DISPLAY_ALWAYS.has(tool.name) ? null : 'visuals';
   return 'msads_read';

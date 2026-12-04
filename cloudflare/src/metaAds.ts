@@ -186,6 +186,11 @@ export class MetaClient {
     return this.url(path, params).then((u) => this.send<T>(u));
   }
 
+  /** A form POST to the Graph API (creating or changing an object). */
+  post<T>(path: string, form: URLSearchParams): Promise<T> {
+    return this.url(path).then((u) => this.send<T>(u, { method: 'POST', body: form, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }));
+  }
+
   /** Every page of a list (follows paging.next), at most `maxPages`. */
   async all<T>(path: string, params: Record<string, string>, maxPages = 20): Promise<T[]> {
     const out: T[] = [];
@@ -311,6 +316,7 @@ export const BREAKDOWNS = {
   device: ['device_platform'],
   country: ['country'],
   region: ['region'],
+  hour: ['hourly_stats_aggregated_by_advertiser_time_zone'],
 } as const;
 export type MetaBreakdown = keyof typeof BREAKDOWNS;
 export const isMetaBreakdown = (v: string): v is MetaBreakdown => v in BREAKDOWNS;

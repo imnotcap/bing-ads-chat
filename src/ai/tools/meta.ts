@@ -20,13 +20,13 @@ import { defineRead, defineWrite } from './context';
 
 export const META_TOOL_NAMES = new Set(['meta_performance', 'meta_daily', 'meta_breakdown', 'update_meta']);
 
-const PRESETS = ['today', 'yesterday', 'last7', 'last14', 'last30', 'thisMonth', 'lastMonth', 'last90'] as const;
-const period = {
+export const PRESETS = ['today', 'yesterday', 'last7', 'last14', 'last30', 'thisMonth', 'lastMonth', 'last90'] as const;
+export const period = {
   preset: z.enum(PRESETS).optional().describe('Default: the chat\'s period.'),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 };
-function rangeOf(input: { preset?: DatePreset; from?: string; to?: string }, fallback: DatePreset) {
+export function rangeOf(input: { preset?: DatePreset; from?: string; to?: string }, fallback: DatePreset) {
   if (input.from && input.to) return { range: { from: input.from, to: input.to }, label: `${input.from} – ${input.to}` };
   const p = input.preset ?? fallback;
   return { range: presetRange(p), label: DATE_PRESET_LABELS[p] };
@@ -126,9 +126,9 @@ export const metaTools = [
   defineRead({
     name: 'meta_breakdown',
     kind: 'read',
-    description: 'Meta Ads split by age, gender, age_gender, placement (Facebook/Instagram/Audience Network/Messenger and position), device, country or region – for the account or one campaign. Use it to find where the money goes and where ROAS is weak. Read only.',
-    schema: z.object({ by: z.enum(['age', 'gender', 'age_gender', 'placement', 'device', 'country', 'region']), campaignId: z.string().optional(), ...period }),
-    label: (i) => `Henter Meta fordelt på ${{ age: 'alder', gender: 'køn', age_gender: 'alder og køn', placement: 'placering', device: 'enhed', country: 'land', region: 'region' }[i.by]}`,
+    description: 'Meta Ads split by age, gender, age_gender, placement (Facebook/Instagram/Audience Network/Messenger and position), device, country, region or hour of day (account time zone) – for the account or one campaign. Use it to find where the money goes and where ROAS is weak. Read only.',
+    schema: z.object({ by: z.enum(['age', 'gender', 'age_gender', 'placement', 'device', 'country', 'region', 'hour']), campaignId: z.string().optional(), ...period }),
+    label: (i) => `Henter Meta fordelt på ${{ age: 'alder', gender: 'køn', age_gender: 'alder og køn', placement: 'placering', device: 'enhed', country: 'land', region: 'region', hour: 'time på dagen' }[i.by]}`,
     async run(input, ctx) {
       const { range, label } = rangeOf(input, ctx.defaultPreset);
       const { rows } = await metaBreakdown(range, input.by, input.campaignId);

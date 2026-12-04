@@ -146,7 +146,7 @@ export const CONNECTORS: ConnectorDef[] = [
       'Opret en app på developers.facebook.com (typen "Business"), og tilføj produktet "Marketing API". Til jeres egen annoncekonto er standardadgang nok – der skal ikke søges om app-gennemgang.',
       'I Meta Business: Indstillinger → Brugere → Systembrugere → Tilføj (rolle: Administrator eller Medarbejder).',
       'Tildel systembrugeren annoncekontoen (fuld kontrol, hvis assistenten må pause og ændre budgetter – ellers kun visning) og appen.',
-      'Klik "Generér nyt token", vælg appen, udløb "Aldrig", og sæt flueben i ads_read og ads_management (og business_management). Kopiér tokenet herind.',
+      'Klik "Generér nyt token", vælg appen, udløb "Aldrig", og sæt flueben i ads_read og ads_management (og business_management – og catalog_management, hvis assistenten skal tjekke produktfeedet). Kopiér tokenet herind.',
       'Indsæt annoncekonto-ID (act_…) og gem – appen tester forbindelsen og viser, om den kan læse og ændre.',
     ],
     docs: 'https://developers.facebook.com/docs/marketing-api/get-started/authorization',
