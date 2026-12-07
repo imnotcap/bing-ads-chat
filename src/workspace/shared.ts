@@ -11,7 +11,7 @@ import { queryClient } from '@/lib/queryClient';
 import { useAccount } from '@/stores/account';
 import { useConnection } from '@/stores/connection';
 import { api } from './api';
-import { type InventarlandView, type SharedKeyName, type StockDone, type StockRow, type StockStatus, type WorkspaceInfo } from './types';
+import { type InventarlandView, type ReportMonthResult, type SharedKeyName, type StockDone, type StockRow, type StockStatus, type WorkspaceInfo } from './types';
 
 /* --------------------------------- overview --------------------------------- */
 
@@ -175,6 +175,28 @@ export async function disconnectNotesheet() {
 /** Adds rows at the bottom of the notes sheet's table (the Worker only ever appends). */
 export async function writeNotes(notes: { campaign: string; adGroup: string; topics: string[]; comment: string }[]) {
   return api<{ written: number }>('/workspace/notesheet/rows', { method: 'POST', body: JSON.stringify({ notes }) });
+}
+
+/* ------------------------------ the report sheet ------------------------------ */
+
+/** Connects the monthly report sheet for a Microsoft Ads account; the service account must be an editor of it. */
+export async function connectReportsheet(opts: { url: string; key?: string; accountId: string | null; accountName?: string | null }) {
+  applyWorkspace(await api<WorkspaceInfo>('/workspace/reportsheet', { method: 'PUT', body: JSON.stringify(opts) }));
+}
+
+export async function updateReportsheet(change: { auto?: boolean; accountId?: string; accountName?: string | null }) {
+  applyWorkspace(await api<WorkspaceInfo>('/workspace/reportsheet', { method: 'PATCH', body: JSON.stringify(change) }));
+}
+
+export async function disconnectReportsheet() {
+  applyWorkspace(await api<WorkspaceInfo>('/workspace/reportsheet', { method: 'DELETE' }));
+}
+
+/** Writes one month's campaign rows into its tab (made from the newest month when missing) and the overview. */
+export async function writeReportMonth(body: { month: string; through: string; accountId: string; auto?: boolean; rows: unknown[] }) {
+  const result = await api<ReportMonthResult>('/workspace/reportsheet/month', { method: 'POST', body: JSON.stringify(body) });
+  if (!result.skipped) await refreshWorkspace().catch(() => undefined);
+  return result;
 }
 
 /* ------------------------------ the sold-out sheet ------------------------------ */
