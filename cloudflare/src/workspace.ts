@@ -30,6 +30,7 @@ import { clearCampaigns, initAdsCache, readCampaigns, writeCampaigns } from './a
 import { changeAudit, parseOp, readAudits } from './audit';
 import { appendNotes, readSheet, type NoteInput, type NoteSheet } from './notesheet';
 import { connectStockSheet, readStockRows, type StockRow, type StockSheet } from './stocksheet';
+import { checkMonthInput, cleanMonthRow, connectReportSheet, recentlyWritten, writeMonth, type MonthRowInput, type ReportSheet } from './reportsheet';
 import { DETAIL_PARTS } from '../../src/features/audit/detail';
 import {
   GoogleAdsError,
@@ -159,6 +160,12 @@ interface StockSheetConnection {
   key?: ServiceAccountKey;
 }
 
+/** The monthly report sheet, and – when it was connected with one – the service account's own key. */
+interface ReportSheetConnection {
+  sheet: ReportSheet;
+  key?: ServiceAccountKey;
+}
+
 /** Per item id (lower case): the bid the item had in the ad group when it was excluded. */
 type OldBids = Record<string, { bid: number; at: number; by: string }>;
 
@@ -231,6 +238,8 @@ export class Workspace extends DurableObject<Env> {
   private metaCache = new Map<string, { at: number; body: unknown }>();
   /** The sold-out sheet's rows, read at most every 2 minutes. */
   private stockRows: { at: number; rows: StockRow[] } | null = null;
+  /** One month write at a time (two apps open at the turn of the month ask at once). */
+  private reportQueue: Promise<unknown> = Promise.resolve();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -677,6 +686,91 @@ export class Workspace extends DurableObject<Env> {
       await this.ctx.storage.put(k, { by: user.name, at: Date.now() });
       return json({ claimed: true });
     }
+    /* ------------------- the monthly report sheet (Google Sheets) ------------------- */
+    // A tab per month with a row per campaign; the app sends the month's rows from Microsoft
+    // and the Worker writes them (reportsheet.ts → assertReportCall). Connected by an administrator.
+    if (path === '/workspace/reportsheet' && method === 'PUT') {
+      if (user.role !== 'admin') return fail('Kun administratorer kan forbinde rapportarket.', 403);
+      const body = (await req.json()) as { url?: string; key?: string; accountId?: string; accountName?: string };
+      const [google, notes, stock, old] = await Promise.all([
+        this.ctx.storage.get<GoogleConnection>('google'),
+        this.ctx.storage.get<NoteSheetConnection>('notesheet'),
+        this.ctx.storage.get<StockSheetConnection>('stocksheet'),
+        this.ctx.storage.get<ReportSheetConnection>('reportsheet'),
+      ]);
+      try {
+        const own = body.key?.trim() ? parseServiceAccountKey(body.key) : old?.key;
+        const key = own ?? notes?.key ?? stock?.key ?? google?.key;
+        if (!key) return fail('Rapportarket skrives med service-kontoen gsc-chat. Vælg dens JSON-nøgle.', 400);
+        const account = { id: typeof body.accountId === 'string' && body.accountId.trim() ? body.accountId.trim().slice(0, 40) : (old?.sheet.accountId ?? null), name: typeof body.accountName === 'string' ? body.accountName.slice(0, 200) : (old?.sheet.accountName ?? null) };
+        const sheet = await connectReportSheet(fetch, key, body.url ?? '', Date.now(), user.name, account, old?.sheet);
+        await this.ctx.storage.put('reportsheet', { sheet, ...(own ? { key: own } : {}) } satisfies ReportSheetConnection);
+      } catch (e) {
+        if (e instanceof GoogleAdsError) return fail(e.message, 400);
+        throw e;
+      }
+      return json(await this.info());
+    }
+    if (path === '/workspace/reportsheet' && method === 'PATCH') {
+      if (user.role !== 'admin') return fail('Kun administratorer kan ændre rapportarket.', 403);
+      const conn = await this.ctx.storage.get<ReportSheetConnection>('reportsheet');
+      if (!conn) return fail('Rapportarket er ikke forbundet.', 409);
+      const body = (await req.json().catch(() => ({}))) as { auto?: unknown; accountId?: unknown; accountName?: unknown };
+      const sheet = { ...conn.sheet };
+      if (typeof body.auto === 'boolean') sheet.auto = body.auto;
+      if (typeof body.accountId === 'string' && body.accountId.trim()) {
+        sheet.accountId = body.accountId.trim().slice(0, 40);
+        sheet.accountName = typeof body.accountName === 'string' ? body.accountName.slice(0, 200) : null;
+      }
+      await this.ctx.storage.put('reportsheet', { ...conn, sheet });
+      return json(await this.info());
+    }
+    if (path === '/workspace/reportsheet' && method === 'DELETE') {
+      if (user.role !== 'admin') return fail('Kun administratorer kan fjerne rapportarket.', 403);
+      await this.ctx.storage.delete('reportsheet');
+      return json(await this.info());
+    }
+    // One month's rows (from the app's campaign report) → its tab and the overview.
+    if (path === '/workspace/reportsheet/month' && method === 'POST') {
+      const body = (await req.json().catch(() => ({}))) as { month?: unknown; through?: unknown; rows?: unknown; auto?: unknown; accountId?: unknown };
+      const run = async (): Promise<Response> => {
+        const [conn, notes, stock, google] = await Promise.all([
+          this.ctx.storage.get<ReportSheetConnection>('reportsheet'),
+          this.ctx.storage.get<NoteSheetConnection>('notesheet'),
+          this.ctx.storage.get<StockSheetConnection>('stocksheet'),
+          this.ctx.storage.get<GoogleConnection>('google'),
+        ]);
+        if (!conn) return fail('Rapportarket er ikke forbundet.', 409);
+        const key = conn.key ?? notes?.key ?? stock?.key ?? google?.key;
+        if (!key) return fail('Rapportarket mangler service-kontoens nøgle – forbind det igen under Rapporter.', 409);
+        if (conn.sheet.accountId && typeof body.accountId === 'string' && body.accountId !== conn.sheet.accountId)
+          return fail('Rækkerne er fra en anden Microsoft Ads-konto end den, rapportarket er sat op til.', 409);
+        const auto = body.auto === true;
+        let input: { month: string; through: string };
+        try {
+          input = checkMonthInput(body, new Date().toISOString().slice(0, 10));
+        } catch (e) {
+          if (e instanceof GoogleAdsError) return fail(e.message, 400);
+          throw e;
+        }
+        if (auto && (!conn.sheet.auto || recentlyWritten(conn.sheet, input.month, Date.now())))
+          return json({ month: input.month, title: '', created: false, rows: 0, through: input.through, overview: null, skipped: true });
+        const rows = Array.isArray(body.rows) ? body.rows.slice(0, 2000).map(cleanMonthRow).filter((r): r is MonthRowInput => !!r) : [];
+        if (!rows.length) return fail('Ingen kampagner at skrive.', 400);
+        try {
+          const { sheet, result } = await writeMonth(fetch, key, conn.sheet, { ...input, rows, auto }, auto ? `${user.name} (automatisk)` : user.name, Date.now());
+          await this.ctx.storage.put('reportsheet', { ...conn, sheet });
+          return json(result);
+        } catch (e) {
+          if (!(e instanceof GoogleAdsError)) throw e;
+          await this.ctx.storage.put('reportsheet', { ...conn, sheet: { ...conn.sheet, error: e.message } });
+          return fail(e.message, 502);
+        }
+      };
+      const next = this.reportQueue.then(run, run);
+      this.reportQueue = next.catch(() => undefined);
+      return next;
+    }
     if (path === '/workspace/notesheet/rows' && method === 'POST') {
       const [conn, google] = await Promise.all([this.ctx.storage.get<NoteSheetConnection>('notesheet'), this.ctx.storage.get<GoogleConnection>('google')]);
       if (!conn) return fail('Notatarket er ikke forbundet.', 409);
@@ -989,13 +1083,14 @@ export class Workspace extends DurableObject<Env> {
   }
 
   private async info(): Promise<WorkspaceInfo> {
-    const [ads, keys, inv, google, notes, stock] = await Promise.all([
+    const [ads, keys, inv, google, notes, stock, report] = await Promise.all([
       this.ctx.storage.get<AdsConnection>('ads'),
       this.ctx.storage.get<Keys>('keys'),
       this.ctx.storage.get<InventarlandConnection>('inventarland'),
       this.ctx.storage.get<GoogleConnection>('google'),
       this.ctx.storage.get<NoteSheetConnection>('notesheet'),
       this.ctx.storage.get<StockSheetConnection>('stocksheet'),
+      this.ctx.storage.get<ReportSheetConnection>('reportsheet'),
     ]);
     const keyInfo = (k?: { value: string; by: string; at: number }) => (k ? { hint: hint(k.value), by: k.by, at: k.at } : null);
     return {
@@ -1064,6 +1159,37 @@ export class Workspace extends DurableObject<Env> {
             error: stock.sheet.error ?? null,
           }
         : { connected: false, name: null, tab: null, url: null, serviceAccount: (notes?.key ?? google?.key)?.clientEmail ?? null, connectedBy: null, connectedAt: null, error: null },
+      reportsheet: report
+        ? {
+            connected: true,
+            name: report.sheet.name,
+            url: `https://docs.google.com/spreadsheets/d/${report.sheet.spreadsheetId}/edit`,
+            serviceAccount: (report.key ?? notes?.key ?? stock?.key ?? google?.key)?.clientEmail ?? null,
+            accountId: report.sheet.accountId,
+            accountName: report.sheet.accountName ?? null,
+            auto: report.sheet.auto,
+            tabs: report.sheet.tabs,
+            written: report.sheet.written,
+            hasOverview: !!report.sheet.overview,
+            connectedBy: report.sheet.connectedBy,
+            connectedAt: report.sheet.connectedAt,
+            error: report.sheet.error ?? null,
+          }
+        : {
+            connected: false,
+            name: null,
+            url: null,
+            serviceAccount: (notes?.key ?? stock?.key ?? google?.key)?.clientEmail ?? null,
+            accountId: null,
+            accountName: null,
+            auto: false,
+            tabs: [],
+            written: {},
+            hasOverview: false,
+            connectedBy: null,
+            connectedAt: null,
+            error: null,
+          },
     };
   }
 
