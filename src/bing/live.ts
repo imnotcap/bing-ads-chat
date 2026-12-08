@@ -9,6 +9,8 @@ import { buildReportRequest, normalizeReportRows } from './reports';
 import { aggregateProducts, buildProductReportRequest, buildShownProductsRequest, offerIdOf, productStatuses, shownProductsOf, type CatalogOffer } from './products';
 import { previousRange, type DateRange } from '@/lib/format';
 import type {
+  ConversionGoalInfo,
+  UetTagInfo,
   ProductPerformance,
   Account,
   Ad,
@@ -434,7 +436,48 @@ export class LiveBackend implements AdsBackend {
       cpcBid: amount(g.CpcBid),
       startDate: isoDate(g.StartDate),
       endDate: noEnd(isoDate(g.EndDate)),
+      network: str(g.Network) || null,
     }));
+  }
+
+  /**
+   * The account's conversion goals. The newer fields (view-through window, attribution) are
+   * asked for as additional fields; an account or version that refuses them is asked again without.
+   */
+  async listConversionGoals(accountId: string): Promise<ConversionGoalInfo[]> {
+    const query = (types: string, fields: string | null) =>
+      this.cm<Json>(accountId, 'ConversionGoals/QueryByIds', 'POST', { ConversionGoalIds: null, ConversionGoalTypes: types, ReturnAdditionalFields: fields });
+    const ALL = 'Url,Duration,PagesViewedPerVisit,Event,AppInstall,OfflineConversion,InStoreTransaction';
+    let res: Json;
+    try {
+      res = await query(ALL, 'ViewThroughConversionWindowInMinutes,AttributionModelType');
+    } catch (err) {
+      if (!(err instanceof MsApiError) || err.status !== 400) throw err;
+      res = await query('Url,Duration,PagesViewedPerVisit,Event', null);
+    }
+    const minutes = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v));
+    return arr<Json>(res.ConversionGoals).map((g) => {
+      const revenue = (g.Revenue ?? {}) as Json;
+      return {
+        id: str(g.Id),
+        name: str(g.Name),
+        status: str(g.Status),
+        category: str(g.GoalCategory) || null,
+        countType: str(g.CountType) || null,
+        clickWindowMinutes: minutes(g.ConversionWindowInMinutes),
+        viewWindowMinutes: minutes(g.ViewThroughConversionWindowInMinutes),
+        attribution: str(g.AttributionModelType) || null,
+        excludeFromBidding: g.ExcludeFromBidding === true,
+        revenueType: str(revenue.Type) || null,
+        revenueValue: revenue.Value === undefined || revenue.Value === null ? null : Number(revenue.Value),
+        trackingStatus: str(g.TrackingStatus) || null,
+      };
+    });
+  }
+
+  async listUetTags(accountId: string): Promise<UetTagInfo[]> {
+    const res = await this.cm<Json>(accountId, 'UetTags/QueryByIds', 'POST', { TagIds: null });
+    return arr<Json>(res.UetTags).map((t) => ({ id: str(t.Id), name: str(t.Name), status: str(t.TrackingStatus) }));
   }
 
   async listKeywords(accountId: string, adGroupId: string): Promise<Keyword[]> {

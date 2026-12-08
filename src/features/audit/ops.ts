@@ -11,10 +11,18 @@ export type AuditOp =
   | { type: 'step'; bingId: string; step: StepId; status: StepStatus | null }
   | { type: 'note'; bingId: string; text: string }
   /** "Færdig": every listed step not yet marked becomes done – the ones marked "not relevant" stay so. */
-  | { type: 'finish'; bingId: string; steps: StepId[] };
+  | { type: 'finish'; bingId: string; steps: StepId[] }
+  /** A difference that cannot be made equal, written down to read the numbers with (bingId "0": the account). */
+  | { type: 'caveat'; bingId: string; id: string; text: string }
+  | { type: 'uncaveat'; bingId: string; id: string };
 
 const ID = /^\d{1,20}$/;
 export const MAX_NOTE = 4000;
+export const MAX_CAVEAT = 500;
+export const MAX_CAVEATS = 40;
+/** The audit entry for the account as a whole (its caveats). */
+export const ACCOUNT_AUDIT_ID = '0';
+const CAVEAT_ID = /^[a-z0-9]{6,32}$/;
 export const auditKey = (bingId: string) => `audit:c:${bingId}`;
 
 /** The operation, checked – or the reason it is refused. */
@@ -47,6 +55,18 @@ export function parseOp(raw: unknown): AuditOp | string {
       const steps = [...new Set(o.steps.map(String))];
       if (steps.some((s) => !STEP_IDS.has(s))) return 'Ukendt trin.';
       return { type: 'finish', bingId, steps: steps as StepId[] };
+    }
+    case 'caveat': {
+      const id = String(o.id ?? '');
+      if (!CAVEAT_ID.test(id)) return 'Ugyldigt id.';
+      if (typeof o.text !== 'string' || !o.text.trim()) return 'Forbeholdet mangler.';
+      if (o.text.length > MAX_CAVEAT) return `Et forbehold må højst være ${MAX_CAVEAT} tegn.`;
+      return { type: 'caveat', bingId, id, text: o.text };
+    }
+    case 'uncaveat': {
+      const id = String(o.id ?? '');
+      if (!CAVEAT_ID.test(id)) return 'Ugyldigt id.';
+      return { type: 'uncaveat', bingId, id };
     }
     default:
       return 'Ukendt ændring.';
@@ -81,6 +101,17 @@ export function applyOp(current: CampaignAudit | undefined, op: AuditOp, by: str
       const text = op.text.trim();
       if (text) next.note = { text, by, at };
       else delete next.note;
+      break;
+    }
+    case 'caveat': {
+      const list = (current?.caveats ?? []).filter((c) => c.id !== op.id);
+      next.caveats = [...list, { id: op.id, text: op.text.trim(), by, at }].slice(-MAX_CAVEATS);
+      break;
+    }
+    case 'uncaveat': {
+      const list = (current?.caveats ?? []).filter((c) => c.id !== op.id);
+      if (list.length) next.caveats = list;
+      else delete next.caveats;
       break;
     }
   }

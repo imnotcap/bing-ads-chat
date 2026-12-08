@@ -77,6 +77,8 @@ export interface AdGroup {
   /** The days the ad group may show ads (YYYY-MM-DD, the campaign's time zone; end included). null: no limit. */
   startDate?: string | null;
   endDate?: string | null;
+  /** Search: OwnedAndOperatedOnly, OwnedAndOperatedAndSyndicatedSearch (with search partners) or SyndicatedSearchOnly. */
+  network?: string | null;
 }
 
 export interface Keyword {
@@ -414,7 +416,13 @@ export type ReportKind =
   | 'adgrouphourly'
   | 'adgroupdevice'
   | 'adgroupagegender'
-  | 'adgroupgeo';
+  | 'adgroupgeo'
+  /** Per campaign: the network (Microsoft's own sites, search partners, audience), the device, the hour of day. */
+  | 'campaignnetwork'
+  | 'campaigndevice'
+  | 'campaignhour'
+  /** Per campaign and publisher (website/app) – where the partner and audience traffic came from. */
+  | 'publisher';
 
 export type ReportAggregation = 'Summary' | 'Daily' | 'Weekly' | 'Monthly';
 
@@ -454,6 +462,9 @@ export interface ReportRow extends Partial<DerivedMetrics> {
   gender?: string;
   hour?: number;
   dayOfWeek?: string;
+  /** "Microsoft sites and select traffic", "Syndicated search partners", "Audience" … */
+  network?: string;
+  publisher?: string;
   /** Impression share report (percent, 0–100). */
   impressionShare?: number | null;
   lostToBudget?: number | null;
@@ -573,6 +584,34 @@ export interface ProductPerformance {
   status: ProductStatus | null;
 }
 
+/** A conversion goal (Campaign Management GetConversionGoalsByIds). */
+export interface ConversionGoalInfo {
+  id: string;
+  name: string;
+  /** Active, Paused, Deleted. */
+  status: string;
+  category: string | null;
+  /** All, Unique. */
+  countType: string | null;
+  clickWindowMinutes: number | null;
+  viewWindowMinutes: number | null;
+  /** Default, LastClick, LastTouch. */
+  attribution: string | null;
+  excludeFromBidding: boolean;
+  /** FixedValue, VariableValue, NoValue. */
+  revenueType: string | null;
+  revenueValue: number | null;
+  /** RecordingConversions, NoRecentConversions, TagUnverified, TagInactive, InactiveDueToTagUnavailable. */
+  trackingStatus: string | null;
+}
+
+/** A UET tag and whether it is seen on the site (Unverified, Active, Inactive). */
+export interface UetTagInfo {
+  id: string;
+  name: string;
+  status: string;
+}
+
 export interface AdsBackend {
   readonly mode: 'live' | 'demo';
   /** Product metrics for a short period (e.g. today) – light: no catalog, no previous period. Keyed by product id in lower case. */
@@ -609,6 +648,10 @@ export interface AdsBackend {
   createAdGroup(accountId: string, spec: NewAdGroup): Promise<MutationResult>;
   /** A product ad in a Shopping ad group (it shows the products the ad group bids on). */
   createProductAd?(accountId: string, adGroupId: string): Promise<MutationResult>;
+  /** The account's conversion goals (live only). */
+  listConversionGoals?(accountId: string): Promise<ConversionGoalInfo[]>;
+  /** The account's UET tags and their tracking status (live only). */
+  listUetTags?(accountId: string): Promise<UetTagInfo[]>;
   /** Devices, ad schedule and locations of a campaign. */
   getCampaignTargets?(accountId: string, campaignId: string): Promise<CampaignTargets>;
   /** The targets of a campaign or an ad group, ages and genders included. */
