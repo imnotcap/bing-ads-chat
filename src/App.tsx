@@ -17,6 +17,7 @@ import { CampaignsPage } from '@/features/campaigns/CampaignsPage';
 import { ProductsPage } from '@/features/products/ProductsPage';
 import { DashboardPage } from '@/features/dashboard/DashboardPage';
 import { DailyPage } from '@/features/dashboard/DailyPage';
+import { NegativesPage } from '@/features/negatives/NegativesPage';
 import { ReportsPage } from '@/features/reports/ReportsPage';
 import { useReportSheetAuto } from '@/features/reports/useReportSheet';
 import { TargetingPage } from '@/features/targeting/TargetingPage';
@@ -205,6 +206,7 @@ function Shell() {
               {view === 'campaigns' && <CampaignsPage key="campaigns" />}
               {view === 'targeting' && <TargetingPage key="targeting" />}
               {view === 'reports' && <ReportsPage key="reports" />}
+              {view === 'negatives' && <NegativesPage key="negatives" />}
               {view.startsWith('meta') && <MetaPage key={view} view={view as MetaView} />}
               {view === 'products' && <ProductsPage key="products" />}
               {view === 'activity' && <ActivityPage key="activity" />}
