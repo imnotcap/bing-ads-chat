@@ -27,8 +27,9 @@ import { useUi } from '@/stores/ui';
 import { connectGoogleAudit, disconnectGoogleAudit } from '@/workspace/shared';
 import { startChat } from '../chat/startChat';
 import { SecretInput } from '../settings/forms';
-import { PERIOD_LABELS, changeAudit, refreshGoogle, useAuditUi, type AuditPeriod, type AuditSort, type GoogleCampaign } from './data';
+import { PERIOD_LABELS, changeAudit, refreshBaseline, refreshGoogle, useAuditUi, type AuditPeriod, type AuditSort, type GoogleCampaign } from './data';
 import { DetailCompare, STEP_TAB, TAB_LABEL, tabsFor } from './DetailCompare';
+import { AccountBaseline, CadenceLine, CampaignBaselinePanel } from './BaselinePanels';
 import { rankCandidates } from './match';
 import { GOOGLE_BID } from './settings';
 import { googleOf, sortRows, useAuditModel, type AuditRow } from './model';
@@ -262,7 +263,23 @@ function MatchCell({ row, googleReady }: { row: AuditRow; googleReady: boolean }
   return <span className="text-subtle">{googleReady ? 'Ikke valgt' : '–'}</span>;
 }
 
-function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { rows: AuditRow[]; bingCurrency: string; googleCurrency: string; googleReady: boolean }) {
+function Overview({
+  rows: all,
+  bingCurrency,
+  googleCurrency,
+  googleReady,
+  range,
+  googleConnected,
+  googleCampaigns,
+}: {
+  rows: AuditRow[];
+  bingCurrency: string;
+  googleCurrency: string;
+  googleReady: boolean;
+  range: DateRange;
+  googleConnected: boolean;
+  googleCampaigns: GoogleCampaign[];
+}) {
   const select = useAuditUi((s) => s.select);
   const sort = useAuditUi((s) => s.sort);
   const setSort = useAuditUi((s) => s.setSort);
@@ -271,6 +288,7 @@ function Overview({ rows: all, bingCurrency, googleCurrency, googleReady }: { ro
   const cell = 'border-b border-line-2 px-3 py-2.5';
   return (
     <div className="grid gap-3">
+      <AccountBaseline range={range} googleConnected={googleConnected} rows={all} googleCampaigns={googleCampaigns} bingCurrency={bingCurrency} googleCurrency={googleCurrency} />
       <div className="flex items-center justify-end gap-2 text-[12.5px] text-muted">
         Sortér efter
         <Segmented
@@ -479,7 +497,9 @@ function CompareTable({ row, bingCurrency, googleCurrency }: { row: AuditRow; bi
 }
 
 /** Where the data for a step is, while the comparisons beyond the campaign itself are being built. */
-const SHOWN_ABOVE = new Set(['match', 'setup', 'budget', 'performance']);
+const SHOWN_ABOVE = new Set(['match', 'setup', 'budget']);
+/** Steps whose data is in "Ens grundlag og levering". */
+const IN_BASELINE = new Set(['baseline', 'networks', 'performance', 'devices', 'caveats']);
 
 function StepRow({ step, index, row }: { step: AuditStep; index: number; row: AuditRow }) {
   const mark = row.audit?.steps[step.id];
@@ -511,6 +531,18 @@ function StepRow({ step, index, row }: { step: AuditStep; index: number; row: Au
           <span className={cn(mark?.status === 'na' && 'text-subtle line-through')}>{step.title}</span>
           {!applies && <Badge>Ikke relevant for {BING_TYPE[row.bing.type] ?? row.bing.type}</Badge>}
           {applies && SHOWN_ABOVE.has(step.id) && <Badge tone="brand">Data ovenfor</Badge>}
+          {applies && IN_BASELINE.has(step.id) && (
+            <button
+              type="button"
+              onClick={() => {
+                useAuditUi.getState().setBaselineOpen(true);
+                requestAnimationFrame(() => document.getElementById('audit-baseline')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+              }}
+              className="rounded-full bg-brand-50 px-2 py-0.5 text-[11.5px] font-medium text-brand hover:bg-brand-50/70"
+            >
+              Se: Ens grundlag og levering
+            </button>
+          )}
           {applies && tab && (
             <button
               type="button"
@@ -604,7 +636,23 @@ const sameComparison = (a: CompareProps, b: CompareProps) =>
 const StillCompareTable = memo(CompareTable, sameComparison);
 const StillDetailCompare = memo(DetailCompare, sameComparison);
 
-function CampaignAuditView({ row, google, range, bingCurrency, googleCurrency, googleReady }: { row: AuditRow; google: GoogleCampaign[]; range: DateRange; bingCurrency: string; googleCurrency: string; googleReady: boolean }) {
+function CampaignAuditView({
+  row,
+  google,
+  range,
+  bingCurrency,
+  googleCurrency,
+  googleReady,
+  googleConnected,
+}: {
+  row: AuditRow;
+  google: GoogleCampaign[];
+  range: DateRange;
+  bingCurrency: string;
+  googleCurrency: string;
+  googleReady: boolean;
+  googleConnected: boolean;
+}) {
   return (
     <div className="grid gap-6">
       <div className="grid gap-2">
@@ -617,10 +665,12 @@ function CampaignAuditView({ row, google, range, bingCurrency, googleCurrency, g
             {row.progress.done} af {row.progress.total} trin
           </span>
         </div>
+        <CadenceLine row={row} />
         {googleReady ? <MatchPicker row={row} google={google} /> : <p className="text-[13px] text-muted">Forbind Google Ads for at vælge modparten.</p>}
         {googleReady && row.google && <AskMatchup row={row} google={row.google} />}
       </div>
       <StillCompareTable row={row} bingCurrency={bingCurrency} googleCurrency={googleCurrency} />
+      <CampaignBaselinePanel row={row} range={range} googleConnected={googleConnected} googleCampaigns={google} bingCurrency={bingCurrency} googleCurrency={googleCurrency} />
       <StillDetailCompare row={row} range={range} bingCurrency={bingCurrency} googleCurrency={googleCurrency} />
       <div className="grid gap-2">
         <h3 className="text-[14px] font-medium text-ink">Trin</h3>
@@ -687,7 +737,12 @@ export function AuditPage() {
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await Promise.all([googleConnected ? refreshGoogle(range) : null, bing.refetch(), audits.refetch()]);
+      await Promise.all([
+        googleConnected ? refreshGoogle(range) : null,
+        bing.refetch(),
+        audits.refetch(),
+        useAuditUi.getState().baselineOpen ? refreshBaseline(range, googleConnected) : null,
+      ]);
     } catch (e) {
       toast.error('Google Ads kunne ikke hentes', { description: errorMessage(e) });
     } finally {
@@ -747,9 +802,17 @@ export function AuditPage() {
               <Loader2 className="size-3.5 animate-spin" /> Henter Microsoft-kampagner …
             </p>
           ) : row ? (
-            <CampaignAuditView row={row} google={google.data?.campaigns ?? []} range={range} bingCurrency={bingCurrency} googleCurrency={googleCurrency} googleReady={googleReady} />
+            <CampaignAuditView row={row} google={google.data?.campaigns ?? []} range={range} bingCurrency={bingCurrency} googleCurrency={googleCurrency} googleReady={googleReady} googleConnected={googleConnected} />
           ) : (
-            <Overview rows={rows} bingCurrency={bingCurrency} googleCurrency={googleCurrency} googleReady={googleReady} />
+            <Overview
+              rows={rows}
+              bingCurrency={bingCurrency}
+              googleCurrency={googleCurrency}
+              googleReady={googleReady}
+              range={range}
+              googleConnected={googleConnected}
+              googleCampaigns={google.data?.campaigns ?? []}
+            />
           )}
           <p className="text-[12px] text-subtle">
             Periode: {range.from} – {range.to}, hele dage, ens for begge kontoer. Google læses højst én gang i døgnet pr. periode, medmindre der trykkes Opdatér.

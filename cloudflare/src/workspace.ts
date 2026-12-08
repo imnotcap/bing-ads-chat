@@ -46,6 +46,7 @@ import {
   readNegatives as readGoogleNegatives,
   readSearchTerms as readGoogleSearchTerms,
   readStructure as readGoogleStructure,
+  readGoogleBaseline,
   type GoogleAccount,
   type GoogleAuth,
   type GoogleCampaign,
@@ -815,6 +816,32 @@ export class Workspace extends DurableObject<Env> {
         return json(fresh);
       } catch (e) {
         // Google not answering: the last copy is better than nothing – the app shows its age.
+        if (e instanceof GoogleAdsError) return cached ? json({ ...cached, error: e.message }) : fail(e.message, 502);
+        throw e;
+      }
+    }
+
+    // The audit's baseline (baseline.ts): conversion actions, and per campaign networks, devices,
+    // hours, impression share, quality, schedule – read once a day per period, like the campaigns.
+    if (path === '/workspace/google/baseline' && method === 'GET') {
+      const conn = await this.ctx.storage.get<GoogleConnection>('google');
+      if (!conn) return fail('Google Ads er ikke forbundet til audit.', 409);
+      const range = validRange(url.searchParams.get('from'), url.searchParams.get('to'));
+      if (!range) return fail('Ugyldig periode.', 400);
+      const cacheKey = `gads:baseline1:${conn.customerId}:${range.from}:${range.to}`;
+      const cached = await this.ctx.storage.get<{ fetchedAt: number; data: unknown }>(cacheKey);
+      const age = cached ? Date.now() - cached.fetchedAt : Infinity;
+      const refresh = url.searchParams.get('refresh') === '1';
+      if (cached && (age < GOOGLE_REFRESH_MIN_MS || (!refresh && age < GOOGLE_FRESH_MS))) return json(cached);
+      try {
+        const reader = this.googleReader({ ...conn, auth: googleAuthOf(conn) });
+        const data = await readGoogleBaseline(reader, conn.account, range.from, range.to);
+        const fresh = { fetchedAt: Date.now(), data };
+        if (reader.version !== conn.version) await this.ctx.storage.put('google', { ...conn, version: reader.version });
+        await this.clearGoogleCache(GOOGLE_KEEP_MS);
+        if (JSON.stringify(fresh).length < 120_000) await this.ctx.storage.put(cacheKey, fresh);
+        return json(fresh);
+      } catch (e) {
         if (e instanceof GoogleAdsError) return cached ? json({ ...cached, error: e.message }) : fail(e.message, 502);
         throw e;
       }

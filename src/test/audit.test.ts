@@ -16,20 +16,23 @@ function memoryStorage(): AuditStorage & { data: Map<string, unknown> } {
 }
 
 describe('the audit checklist', () => {
-  it('has the team’s 21 steps, in order', () => {
-    expect(AUDIT_STEPS).toHaveLength(21);
+  it('has the team’s 21 steps and the 4 baseline steps, in order', () => {
+    expect(AUDIT_STEPS).toHaveLength(25);
     expect(AUDIT_STEPS[0]!.title).toBe('Afklar kampagnematch');
-    expect(AUDIT_STEPS[14]!.title).toBe('Shopping og produkter');
+    expect(AUDIT_STEPS.map((s) => s.id).slice(2, 5)).toEqual(['baseline', 'setup', 'networks']);
+    expect(AUDIT_STEPS[17]!.title).toBe('Shopping og produkter');
+    expect(AUDIT_STEPS[20]!.id).toBe('caveats');
     expect(AUDIT_STEPS.at(-1)!.title).toBe('Opfølgning');
   });
 
   it('counts only the steps that apply to the kind of campaign', () => {
     // Search: no Shopping and no PMax step. Shopping: no keywords, search terms, negatives or PMax.
-    expect(progressOf(undefined, 'Search')).toEqual({ done: 0, total: 19 });
-    expect(progressOf(undefined, 'Shopping')).toEqual({ done: 0, total: 17 });
-    expect(progressOf(undefined, 'PerformanceMax')).toEqual({ done: 0, total: 20 });
+    // The baseline steps: all four for Search; "Netværk og placeringer" not for Shopping and PMax.
+    expect(progressOf(undefined, 'Search')).toEqual({ done: 0, total: 23 });
+    expect(progressOf(undefined, 'Shopping')).toEqual({ done: 0, total: 20 });
+    expect(progressOf(undefined, 'PerformanceMax')).toEqual({ done: 0, total: 23 });
     const audit: CampaignAudit = { bingId: '1', steps: { match: { status: 'done', by: 'A', at: 1 }, devices: { status: 'na', by: 'A', at: 1 } } };
-    expect(progressOf(audit, 'Search')).toEqual({ done: 2, total: 19 });
+    expect(progressOf(audit, 'Search')).toEqual({ done: 2, total: 23 });
   });
 
   it('checks every change before it is stored', () => {

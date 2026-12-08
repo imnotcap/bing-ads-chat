@@ -110,6 +110,7 @@ const TITLES: Record<string, string> = {
   delete_keywords: 'Sletter søgeord',
   add_negative_keywords: 'Tilføjer negative søgeord',
   propose_negative_keywords: 'Foreslår negative søgeord',
+  find_negative_keywords: 'Finder negative søgeord',
   update_ads: 'Ændrer annoncer',
   microsoft_ads_api: 'Microsoft Ads API',
   train_playbook: 'Træner assistenten',

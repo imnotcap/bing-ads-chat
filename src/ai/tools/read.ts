@@ -426,13 +426,13 @@ export const readTools = [
   defineRead({
     name: 'run_report',
     kind: 'read',
-    description: `Run a performance report. Kinds: account, campaign, adgroup, keyword, searchterm (actual search queries – use for finding waste and negative keyword candidates), ad, geo (country/region/city), device, agegender, hourofday, dayofweek, impressionshare (per campaign: impressionShare, lostToBudget, lostToRank, topImpressionShare, absoluteTopImpressionShare, clickShare in % – use it before recommending budget or bid/target changes: budget only helps when share is lost to budget; share lost to rank needs better ads/quality/bids or targets).
+    description: `Run a performance report. Kinds: account, campaign, adgroup, keyword, searchterm (actual search queries – use for finding waste and negative keyword candidates), ad, geo (country/region/city), device, agegender, hourofday, dayofweek, impressionshare (per campaign: impressionShare, lostToBudget, lostToRank, topImpressionShare, absoluteTopImpressionShare, clickShare in % – use it before recommending budget or bid/target changes: budget only helps when share is lost to budget; share lost to rank needs better ads/quality/bids or targets), campaignnetwork (per campaign and network: Microsoft's own sites vs syndicated search partners vs audience – compare search with search), campaigndevice, campaignhour, publisher (per campaign and website/app the ads ran on – partner/audience placements that spend without converting; live only).
 Rows contain dimensions plus impressions, clicks, spend, conversions, revenue, ctr, cpc, cpa, roas, convRate. Use filters and limit to keep results focused.`,
     schema: z.object({
-      kind: z.enum(['account', 'campaign', 'adgroup', 'keyword', 'searchterm', 'ad', 'geo', 'device', 'agegender', 'hourofday', 'dayofweek', 'impressionshare']),
+      kind: z.enum(['account', 'campaign', 'adgroup', 'keyword', 'searchterm', 'ad', 'geo', 'device', 'agegender', 'hourofday', 'dayofweek', 'impressionshare', 'campaignnetwork', 'campaigndevice', 'campaignhour', 'publisher']),
       period: z.string().optional().describe(PERIOD_DESCRIPTION),
       aggregation: z.enum(['Summary', 'Daily', 'Weekly', 'Monthly']).optional().describe('Default Summary. hourofday/dayofweek are always summarised.'),
-      campaignIds: z.array(z.string()).optional().describe('Limit to these campaigns (campaign, adgroup, keyword, searchterm and ad reports).'),
+      campaignIds: z.array(z.string()).optional().describe('Limit to these campaigns (campaign, adgroup, keyword, searchterm, ad and the campaign* / publisher reports).'),
       sortBy: z.enum(SORT_KEYS).optional().describe('Default spend.'),
       sortDirection: z.enum(['asc', 'desc']).optional(),
       limit: z.number().int().min(1).max(1000).optional().describe('Max rows returned (default 100).'),
@@ -787,6 +787,10 @@ export const REPORT_LABELS: Record<ReportKind, string> = {
   adgroupdevice: 'Enheder pr. annoncegruppe',
   adgroupagegender: 'Alder og køn pr. annoncegruppe',
   adgroupgeo: 'Regioner pr. annoncegruppe',
+  campaignnetwork: 'Netværk pr. kampagne (Microsofts egne sider, søgepartnere, audience)',
+  campaigndevice: 'Enheder pr. kampagne',
+  campaignhour: 'Time på dagen pr. kampagne',
+  publisher: 'Placeringer (websteder) pr. kampagne',
 };
 
 const AG = [
@@ -798,6 +802,22 @@ const DIMENSION_COLUMNS: Record<ReportKind, VisualColumn[]> = {
   adgroupdevice: [{ key: 'device', label: 'Enhed' }, ...AG],
   adgroupagegender: [{ key: 'ageGroup', label: 'Alder' }, { key: 'gender', label: 'Køn' }, ...AG],
   adgroupgeo: [{ key: 'region', label: 'Region' }, ...AG],
+  campaignnetwork: [
+    { key: 'network', label: 'Netværk' },
+    { key: 'campaignName', label: 'Kampagne' },
+  ],
+  campaigndevice: [
+    { key: 'device', label: 'Enhed' },
+    { key: 'campaignName', label: 'Kampagne' },
+  ],
+  campaignhour: [
+    { key: 'hour', label: 'Time' },
+    { key: 'campaignName', label: 'Kampagne' },
+  ],
+  publisher: [
+    { key: 'publisher', label: 'Placering' },
+    { key: 'campaignName', label: 'Kampagne' },
+  ],
   account: [],
   campaign: [{ key: 'campaignName', label: 'Kampagne' }],
   adgroup: [
