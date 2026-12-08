@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
+  attributionFamily,
   cadence,
+  dec,
   caveatsOf,
   compareConversions,
   compareHours,
@@ -93,6 +95,22 @@ describe('conversions', () => {
     expect(r.pairs[0]!.findings.map((f) => f.title)).toContain('Ingen konverteringer i Google i perioden');
   });
 
+  it('sees Microsoft’s last touch as Google’s last click – and data-driven as different', () => {
+    const titles = (ms: string, g: string) => compareConversions([conv({ attribution: ms })], [conv({ attribution: g })]).pairs[0]!.findings.map((f) => f.title);
+    expect(titles('LastTouch', 'GOOGLE_ADS_LAST_CLICK')).toEqual(['Ens opsætning']);
+    expect(titles('LastClick', 'LAST_CLICK')).toEqual(['Ens opsætning']);
+    expect(titles('LastTouch', 'GOOGLE_SEARCH_ATTRIBUTION_DATA_DRIVEN')).toEqual(['Forskellig attribution']);
+    expect(titles('LastTouch', 'GOOGLE_SEARCH_ATTRIBUTION_LINEAR')).toEqual(['Forskellig attribution']);
+    expect(attributionFamily('Default')).toBe('last');
+    expect(attributionFamily('DATA_DRIVEN')).toBe(attributionFamily('GOOGLE_SEARCH_ATTRIBUTION_DATA_DRIVEN'));
+  });
+
+  it('writes numbers with a decimal comma', () => {
+    expect(dec(1.1666, 2)).toBe('1,17');
+    const f = compareNetworks({ id: '1', networks: { search: seg(800, 4000), partners: seg(200, 234) }, devices: {} }, undefined);
+    expect(f[0]!.detail).toContain('ROAS 1,17 mod 5,00');
+  });
+
   it('ignores paused actions', () => {
     expect(compareConversions([conv({ active: false })], [conv()]).pairs[0]!.microsoft).toBeNull();
   });
@@ -126,7 +144,7 @@ describe('devices, schedule and hours', () => {
     const titles = findings.map((f) => f.title);
     expect(titles[0]).toMatch(/mere computer-tung \(70 % mod 30 %/);
     expect(titles).toContain('Tablet er udelukket i Microsoft, men ikke i Google');
-    expect(titles.some((t) => t.startsWith('Mobil: ROAS 0.80'))).toBe(true);
+    expect(titles.some((t) => t.startsWith('Mobil: ROAS 0,80'))).toBe(true);
   });
 
   it('compares the schedules quarter-hour by quarter-hour; empty = always', () => {
@@ -155,7 +173,7 @@ describe('unit economics and data enough', () => {
   });
 
   it('compares quality score and counts weak Google ads', () => {
-    expect(compareQuality(5, 7.5, { POOR: 1, AVERAGE: 2, GOOD: 3 }).map((x) => x.title)).toEqual(['Lavere kvalitetsscore i Microsoft (5.0 mod 7.5)', '3 af Googles annoncer har svag annoncestyrke']);
+    expect(compareQuality(5, 7.5, { POOR: 1, AVERAGE: 2, GOOD: 3 }).map((x) => x.title)).toEqual(['Lavere kvalitetsscore i Microsoft (5,0 mod 7,5)', '3 af Googles annoncer har svag annoncestyrke']);
     expect(compareQuality(null, null)).toEqual([]);
   });
 

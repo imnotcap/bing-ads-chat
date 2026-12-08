@@ -139,6 +139,9 @@ export interface Finding {
   caveat?: boolean;
 }
 
+/** A number with a Danish decimal comma (1,17), as the tables show it. */
+export const dec = (v: number, digits: number) => v.toFixed(digits).replace('.', ',');
+
 /* ------------------------------------ time zones ------------------------------------ */
 
 /** Microsoft's time zone names → an IANA zone that keeps the same clock (the ones a European account uses, and the big ones). */
@@ -215,7 +218,16 @@ const ATTRIBUTION_WORD: Record<string, string> = {
 };
 
 export const attributionWord = (a: string | null) => (a ? (ATTRIBUTION_WORD[a] ?? a.toLowerCase().replace(/_/g, ' ')) : '–');
-const lastClick = (a: string | null) => !!a && /last_?click|LastClick/i.test(a);
+/**
+ * The attribution model as a family: Google's last click and Microsoft's last touch (its
+ * default) are the same model; data-driven is its own; the rest by name (linear, time decay …).
+ */
+export function attributionFamily(a: string | null): string {
+  if (!a) return '';
+  if (/last_?(click|touch)|^default$/i.test(a)) return 'last';
+  if (/data_?driven/i.test(a)) return 'datadriven';
+  return attributionWord(a);
+}
 
 const TRACKING_OK = new Set(['RecordingConversions']);
 const TRACKING_WORD: Record<string, string> = {
@@ -282,7 +294,7 @@ export function compareConversions(microsoft: ConversionDef[], google: Conversio
       f.push({ level: 'info', title: 'Forskelligt visningsvindue', detail: `Microsoft ${m.viewWindowDays} dage · Google ${g.viewWindowDays} dage.` });
     if (m.countType && g.countType && m.countType !== g.countType)
       f.push({ level: 'warn', title: 'Tælles forskelligt', detail: `Microsoft: ${m.countType === 'all' ? 'alle' : 'unikke'} · Google: ${g.countType === 'all' ? 'alle (hver)' : 'én pr. klik'}.` });
-    if (m.attribution && g.attribution && lastClick(m.attribution) !== lastClick(g.attribution))
+    if (m.attribution && g.attribution && attributionFamily(m.attribution) !== attributionFamily(g.attribution))
       f.push({ level: 'info', title: 'Forskellig attribution', detail: `Microsoft: ${attributionWord(m.attribution)} · Google: ${attributionWord(g.attribution)}. Konverteringer fordeles forskelligt på kampagner – kan ikke gøres ens.`, caveat: true });
     if (m.value && g.value && m.value !== g.value)
       f.push({
@@ -337,7 +349,7 @@ export function compareNetworks(microsoft: CampaignBaseline | undefined, google:
       out.push({
         level: o.spendShare >= 0.1 && worse ? 'warn' : 'info',
         title: `${name}: ${Math.round(o.spendShare * 100)} % af omkostningen er uden for søgemaskinen`,
-        detail: `Søgepartnere/audience: ROAS ${r === null ? '–' : r.toFixed(2)} mod ${rs === null ? '–' : rs.toFixed(2)} på søgemaskinen selv. Sammenlign søgemaskinen med søgemaskinen – læs totalerne med forbehold.${worse ? ' Overvej at slå partnerne fra.' : ''}`,
+        detail: `Søgepartnere/audience: ROAS ${r === null ? '–' : dec(r, 2)} mod ${rs === null ? '–' : dec(rs, 2)} på søgemaskinen selv. Sammenlign søgemaskinen med søgemaskinen – læs totalerne med forbehold.${worse ? ' Overvej at slå partnerne fra.' : ''}`,
         caveat: o.spendShare >= 0.1,
       });
     }
@@ -402,7 +414,7 @@ export function deviceMix(microsoft: CampaignBaseline | undefined, google: Campa
     if (ga === -100 && ma !== -100 && (r.microsoft.spendShare ?? 0) > 0) findings.push({ level: 'warn', title: `${DEVICE_WORD[r.device]} er udelukket i Google, men får trafik i Microsoft` });
     // A device that clearly does worse in Microsoft, with spend enough to matter.
     if (r.microsoft.roas !== null && r.google.roas !== null && (r.microsoft.spendShare ?? 0) >= 0.15 && r.microsoft.roas < r.google.roas * 0.5)
-      findings.push({ level: 'warn', title: `${DEVICE_WORD[r.device]}: ROAS ${r.microsoft.roas.toFixed(2)} i Microsoft mod ${r.google.roas.toFixed(2)} i Google`, detail: 'Overvej en budjustering for enheden – ikke for hele kampagnen.' });
+      findings.push({ level: 'warn', title: `${DEVICE_WORD[r.device]}: ROAS ${dec(r.microsoft.roas, 2)} i Microsoft mod ${dec(r.google.roas, 2)} i Google`, detail: 'Overvej en budjustering for enheden – ikke for hele kampagnen.' });
   }
   return { rows, findings };
 }
@@ -490,8 +502,8 @@ export function compareImpressionShare(microsoft: ImpressionShare | null | undef
 export function compareQuality(microsoft: number | null | undefined, google: number | null | undefined, adStrength?: Record<string, number> | null): Finding[] {
   const out: Finding[] = [];
   if (microsoft != null && google != null && google - microsoft >= 1.5)
-    out.push({ level: 'warn', title: `Lavere kvalitetsscore i Microsoft (${microsoft.toFixed(1)} mod ${google.toFixed(1)})`, detail: 'Højere klikpriser kan skyldes relevans frem for konkurrence – se annoncer og landingssider.' });
-  else if (microsoft != null && microsoft < 5) out.push({ level: 'warn', title: `Lav kvalitetsscore i Microsoft (${microsoft.toFixed(1)})` });
+    out.push({ level: 'warn', title: `Lavere kvalitetsscore i Microsoft (${dec(microsoft, 1)} mod ${dec(google, 1)})`, detail: 'Højere klikpriser kan skyldes relevans frem for konkurrence – se annoncer og landingssider.' });
+  else if (microsoft != null && microsoft < 5) out.push({ level: 'warn', title: `Lav kvalitetsscore i Microsoft (${dec(microsoft, 1)})` });
   const poor = (adStrength?.POOR ?? 0) + (adStrength?.AVERAGE ?? 0);
   if (poor) out.push({ level: 'info', title: `${poor} af Googles annoncer har svag annoncestyrke`, detail: 'De er ikke den bedste skabelon at kopiere til Microsoft.' });
   return out;
@@ -501,9 +513,9 @@ export function compareQuality(microsoft: number | null | undefined, google: num
 export function sampleSize(microsoft: SegMetrics | null | undefined, google: SegMetrics | null | undefined): Finding | null {
   const weak: string[] = [];
   if (microsoft && microsoft.clicks < 100) weak.push(`Microsoft har ${Math.round(microsoft.clicks)} klik`);
-  else if (microsoft && microsoft.conversions < 15) weak.push(`Microsoft har ${microsoft.conversions.toFixed(1).replace('.', ',')} konverteringer`);
+  else if (microsoft && microsoft.conversions < 15) weak.push(`Microsoft har ${dec(microsoft.conversions, 1)} konverteringer`);
   if (google && google.clicks < 100) weak.push(`Google har ${Math.round(google.clicks)} klik`);
-  else if (google && google.conversions < 15) weak.push(`Google har ${google.conversions.toFixed(1).replace('.', ',')} konverteringer`);
+  else if (google && google.conversions < 15) weak.push(`Google har ${dec(google.conversions, 1)} konverteringer`);
   if (!weak.length) return null;
   return {
     level: 'warn',
@@ -598,7 +610,7 @@ export function googleOnlyChannels(campaigns: { channel: string; status: string;
   return [...by].map(([word, x]) => ({
     level: 'info',
     title: `Google har ${x.n} ${word}-kampagne${x.n === 1 ? '' : 'r'}, som Microsoft ikke har en pendant til`,
-    detail: `${Math.round(x.spend)} i omkostning og ${x.conversions.toFixed(1).replace('.', ',')} konverteringer i perioden. Hold dem uden for sammenligningen – og brug Microsofts egne muligheder (fx LinkedIn-profilmålretning) i stedet for at kopiere.`,
+    detail: `${Math.round(x.spend)} i omkostning og ${dec(x.conversions, 1)} konverteringer i perioden. Hold dem uden for sammenligningen – og brug Microsofts egne muligheder (fx LinkedIn-profilmålretning) i stedet for at kopiere.`,
     caveat: true,
   }));
 }
