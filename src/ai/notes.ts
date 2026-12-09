@@ -131,7 +131,7 @@ export const useNoteDrafts = create<{
 /* ------------------------------ from every change in the app ------------------------------ */
 
 /** Tools whose changes are notes themselves – no note about a note. */
-const NO_NOTE = new Set(['add_note_to_sheet', 'train_playbook', 'schedule_follow_up', 'create_file']);
+const NO_NOTE = new Set(['add_note_to_sheet', 'write_varegruppe_month', 'train_playbook', 'schedule_follow_up', 'create_file']);
 
 /**
  * Every change the app makes on a live account – the assistant's, the user's own (campaign

@@ -12,6 +12,7 @@ import { useAccount } from '@/stores/account';
 import { useConnection } from '@/stores/connection';
 import { api } from './api';
 import { type InventarlandView, type SharedKeyName, type StockDone, type StockRow, type StockStatus, type WorkspaceInfo } from './types';
+import type { CampaignNumbers, VgMapping, monthTotals, readSummary } from '@/sheets/varegrupper';
 
 /* --------------------------------- overview --------------------------------- */
 
@@ -260,4 +261,28 @@ export async function moveLocalConnections() {
     if (refreshToken) for (const name of ['ms_refresh_token', 'ms_developer_token', 'ms_client_secret'] as const) await deleteSecret(name).catch(() => {});
     if (c.legacyMs) c.set({ legacyMs: null });
   }
+}
+
+/* Varegrupper (Bing): the mapping sheet read and a month tab written by the Worker (vgsheet.ts). */
+
+export async function getVgMapping(fresh = false) {
+  return api<{ rows: VgMapping[]; name: string; url: string; tab: string }>(`/workspace/vgsheet/mapping${fresh ? '?fresh=1' : ''}`);
+}
+
+export async function getVgReport(month?: string) {
+  return api<{ name: string; url: string; tabs: { title: string; url: string }[]; month?: { title: string; url: string; summary: ReturnType<typeof readSummary> } | null }>(
+    `/workspace/vgsheet/report${month ? `?month=${encodeURIComponent(month)}` : ''}`,
+  );
+}
+
+export async function writeVgMonth(input: { month: string; campaigns: CampaignNumbers[]; fetchedAt: string }) {
+  return api<{
+    tab: string;
+    url: string;
+    groups: number;
+    campaigns: number;
+    unallocated: { campaign: string; spend: number; revenue: number }[];
+    totals: ReturnType<typeof monthTotals>;
+    range: { from: string; to: string };
+  }>('/workspace/vgsheet/month', { method: 'POST', body: JSON.stringify(input) });
 }
