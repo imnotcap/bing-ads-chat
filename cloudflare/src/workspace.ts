@@ -28,8 +28,9 @@ import { AuthError, type MicrosoftIdentity } from './auth';
 import { AdsKeyError, adsAccountCustomers, adsProbe, adsRefresh, mergeAdsKeys, type AdsKeys } from './microsoftAds';
 import { clearCampaigns, initAdsCache, readCampaigns, writeCampaigns } from './adsCache';
 import { changeAudit, parseOp, readAudits } from './audit';
-import { appendNotes, readSheet, type NoteInput, type NoteSheet } from './notesheet';
+import { appendNotes, danishNow, readSheet, type NoteInput, type NoteSheet } from './notesheet';
 import { connectStockSheet, readStockRows, type StockRow, type StockSheet } from './stocksheet';
+import { readVgMapping, readVgReport, writeVgMonth, type VgMappingRead } from './vgsheet';
 import { checkMonthInput, cleanMonthRow, connectReportSheet, recentlyWritten, writeMonth, type MonthRowInput, type ReportSheet } from './reportsheet';
 import { DETAIL_PARTS } from '../../src/features/audit/detail';
 import {
@@ -239,6 +240,7 @@ export class Workspace extends DurableObject<Env> {
   private metaCache = new Map<string, { at: number; body: unknown }>();
   /** The sold-out sheet's rows, read at most every 2 minutes. */
   private stockRows: { at: number; rows: StockRow[] } | null = null;
+  private vgMapping: { at: number; read: VgMappingRead } | null = null;
   /** One month write at a time (two apps open at the turn of the month ask at once). */
   private reportQueue: Promise<unknown> = Promise.resolve();
 
@@ -612,6 +614,58 @@ export class Workspace extends DurableObject<Env> {
       }
       const done = (await this.ctx.storage.get<StockDone>('stockdone')) ?? {};
       return json({ rows: this.stockRows.rows, readAt: this.stockRows.at, done });
+    }
+    /* ------------- the varegrupper report (Google Sheets, src/sheets/varegrupper.ts) ------------- */
+    // "Varegrupper - Inddeling Bing" is read, a month tab is written in "Bing Ads - Varegrupper"
+    // after approval in the app – with the same service account as the notes sheet (vgsheet.ts → assertVgCall).
+    if (path.startsWith('/workspace/vgsheet/')) {
+      const [notes, stock, google] = await Promise.all([
+        this.ctx.storage.get<NoteSheetConnection>('notesheet'),
+        this.ctx.storage.get<StockSheetConnection>('stocksheet'),
+        this.ctx.storage.get<GoogleConnection>('google'),
+      ]);
+      const key = notes?.key ?? stock?.key ?? google?.key;
+      if (!key) return fail('Varegruppe-arkene læses med service-kontoen gsc-chat. Forbind notatarket eller Google Ads med dens JSON-nøgle under Indstillinger → Forbindelser.', 409);
+      try {
+        if (path === '/workspace/vgsheet/mapping' && method === 'GET') {
+          if (url.searchParams.get('fresh') === '1' || !this.vgMapping || Date.now() - this.vgMapping.at > 120_000) this.vgMapping = { at: Date.now(), read: await readVgMapping(fetch, key, Date.now()) };
+          return json(this.vgMapping.read);
+        }
+        if (path === '/workspace/vgsheet/report' && method === 'GET') {
+          const month = url.searchParams.get('month') ?? '';
+          return json(await readVgReport(fetch, key, Date.now(), /^\d{4}-\d{2}$/.test(month) ? month : undefined));
+        }
+        if (path === '/workspace/vgsheet/month' && method === 'POST') {
+          const body = (await req.json().catch(() => ({}))) as { month?: unknown; campaigns?: unknown; fetchedAt?: unknown };
+          const month = typeof body.month === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(body.month) ? body.month : '';
+          if (!month) return fail('Ugyldig måned (YYYY-MM).', 400);
+          const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+          const campaigns = (Array.isArray(body.campaigns) ? body.campaigns.slice(0, 2000) : [])
+            .map((c) => ({
+              campaignId: String(c?.campaignId ?? '').replace(/\D/g, '').slice(0, 20),
+              campaignName: String(c?.campaignName ?? '').slice(0, 300),
+              type: typeof c?.type === 'string' ? c.type.slice(0, 40) : undefined,
+              spend: num(c?.spend),
+              revenue: num(c?.revenue),
+              conversions: num(c?.conversions),
+            }))
+            .filter((c) => c.campaignId || c.campaignName);
+          const now = danishNow(Date.now());
+          const result = await writeVgMonth(fetch, key, Date.now(), {
+            month,
+            campaigns,
+            by: user.name,
+            today: now.date,
+            fetchedAt: typeof body.fetchedAt === 'string' ? body.fetchedAt.slice(0, 40) : `${now.date} ${now.time}`,
+          });
+          this.vgMapping = null;
+          return json(result);
+        }
+      } catch (e) {
+        if (e instanceof GoogleAdsError) return fail(e.message, 502);
+        throw e;
+      }
+      return fail('Ukendt varegruppe-handling.', 404);
     }
     // The app excluded or re-activated these items in Microsoft (after approval): remembered, so
     // the dashboard stops asking until the sheet says something new.
