@@ -168,7 +168,10 @@ export interface CampaignLine {
   dg: number | null;
   /** Where the DG came from when the mapping had none for the campaign. */
   dgFrom?: string;
-  /** DB = revenue × DG − spend. */
+  /** Freight per conversion (kr), from the mapping; 0 when it has none. */
+  freight: number;
+  freightNote?: string;
+  /** DB = revenue × DG − freight × conversions − spend (like the Google Ads report). */
   db: number;
 }
 
@@ -294,6 +297,7 @@ export function buildMonth(mapping: VgMapping[], numbers: CampaignNumbers[], mon
         revenue: round2(n.revenue),
         conversions: round2(n.conversions),
         dg: null,
+        freight: 0,
         db: 0,
       });
       continue;
@@ -311,7 +315,9 @@ export function buildMonth(mapping: VgMapping[], numbers: CampaignNumbers[], mon
       conversions: round2(n.conversions),
       dg,
       ...(m.dg === null ? { dgFrom: dg === null ? 'DG mangler i inddelingen' : `DG mangler i inddelingen – brugt ${Math.round(dg * 100)}% (den mest brugte i ${m.vgName})` } : {}),
-      db: round2(n.revenue * (dg ?? 0) - n.spend),
+      freight: m.freight ?? 0,
+      ...(m.freight === null ? { freightNote: 'Fragt mangler i inddelingen – regnet som 0 kr.' } : {}),
+      db: dbOf(n.revenue, dg, m.freight ?? 0, n.conversions, n.spend),
     });
   }
   // Campaigns in the mapping without numbers this month: a row with zeros, so the mapping is complete.
@@ -319,7 +325,7 @@ export function buildMonth(mapping: VgMapping[], numbers: CampaignNumbers[], mon
     if (seen.has(m.campaign)) continue;
     seen.add(m.campaign);
     const dg = m.dg ?? usual.get(m.vgName) ?? null;
-    campaigns.push({ vg: m.vg, vgName: m.vgName, type: reportType(m.vgName, m.adType), campaign: m.campaign, campaignId: m.campaignId, spend: 0, revenue: 0, conversions: 0, dg, db: 0 });
+    campaigns.push({ vg: m.vg, vgName: m.vgName, type: reportType(m.vgName, m.adType), campaign: m.campaign, campaignId: m.campaignId, spend: 0, revenue: 0, conversions: 0, dg, freight: m.freight ?? 0, db: 0 });
   }
   campaigns.sort((a, b) => byName(a.vgName, b.vgName) || byType(a.type, b.type) || byName(a.campaign, b.campaign));
   unallocated.sort((a, b) => b.spend - a.spend || byName(a.campaign, b.campaign));
@@ -338,6 +344,11 @@ export function buildMonth(mapping: VgMapping[], numbers: CampaignNumbers[], mon
   list.sort((a, b) => byName(a.vgName, b.vgName) || byType(a.type, b.type));
   const names = [...new Set(list.map((g) => g.vgName))].filter((n) => norm(n) !== 'brand').sort(byName);
   return { month, range, campaigns, groups: list, names, unallocated };
+}
+
+/** DB like the Google Ads report: DG × conversion value − freight × conversions − ad spend. */
+export function dbOf(revenue: number, dg: number | null, freight: number, conversions: number, spend: number): number {
+  return round2(revenue * (dg ?? 0) - freight * conversions - spend);
 }
 
 /** The month in numbers, for the card and the assistant: totals ex. brand, brand and all. */
@@ -676,15 +687,15 @@ export function monthTab(d: MonthData, opts: { by: string; madeOn: string; fetch
 
   // The campaigns: the source of every number above.
   put(campTitle, 0, { v: 'Kampagner', s: { bold: true, size: 14, color: THEME.title } });
-  const heads = ['VG', 'VG-navn', 'Annoncetype', 'Ad spend', 'Omsætning', 'Konverteringer', 'ROAS', 'DB', 'DG', '', 'Kampagne', 'Kampagne ID'];
+  const heads = ['VG', 'VG-navn', 'Annoncetype', 'Ad spend', 'Omsætning', 'Konverteringer', 'ROAS', 'DB', 'DG', '', 'Kampagne', 'Kampagne ID', 'Fragt pr. konv.'];
   heads.forEach((h, c) => {
     if (c === 9) return;
     put(campHead, c, {
       v: h,
-      s: { ...HEAD, align: c >= 3 && c <= 8 ? 'RIGHT' : 'LEFT' },
+      s: { ...HEAD, align: (c >= 3 && c <= 8) || c === 12 ? 'RIGHT' : 'LEFT' },
       ...(c === 0
         ? {
-            note: `Kilde: Microsoft Advertising (kampagnerapport, ${allCampaigns.length} kampagner), ${d.range.from} til ${d.range.to}, hentet ${opts.fetchedAt} af XavierOS. VG, VG-navn, annoncetype og DG fra "${VG_MAPPING_NAME}". DB = Omsætning × DG − Ad spend.`,
+            note: `Kilde: Microsoft Advertising (kampagnerapport, ${allCampaigns.length} kampagner), ${d.range.from} til ${d.range.to}, hentet ${opts.fetchedAt} af XavierOS. VG, VG-navn, annoncetype og DG fra "${VG_MAPPING_NAME}". DB = Omsætning × DG − Fragt × Konverteringer − Ad spend. Fragt er pr. konvertering.`,
           }
         : {}),
     });
@@ -698,10 +709,11 @@ export function monthTab(d: MonthData, opts: { by: string; madeOn: string; fetch
     put(r, 4, { v: c.revenue, s: { ...BODY, format: 'money' } });
     put(r, 5, { v: c.conversions, s: { ...BODY, format: 'number' } });
     put(r, 6, { f: `=IF(D${R(r)}=0,0,E${R(r)}/D${R(r)})`, s: { ...BODY, format: 'roas' } });
-    put(r, 7, c.vgName === UNALLOCATED ? { v: '', s: { ...BODY, format: 'money' } } : { f: `=E${R(r)}*I${R(r)}-D${R(r)}`, s: { ...BODY, format: 'money' } });
+    put(r, 7, c.vgName === UNALLOCATED ? { v: '', s: { ...BODY, format: 'money' } } : { f: `=E${R(r)}*I${R(r)}-F${R(r)}*M${R(r)}-D${R(r)}`, s: { ...BODY, format: 'money' } });
     put(r, 8, { v: c.dg ?? '', s: { ...BODY, format: 'percent' }, ...(c.dgFrom ? { note: c.dgFrom } : {}) });
     put(r, 10, { v: c.campaign, s: BODY });
     put(r, 11, { v: c.campaignId, s: { ...BODY, align: 'LEFT' } });
+    put(r, 12, c.vgName === UNALLOCATED ? { v: '', s: { ...BODY, format: 'money' } } : { v: c.freight, s: { ...BODY, format: 'money' }, ...(c.freightNote ? { note: c.freightNote } : {}) });
   });
   if (!allCampaigns.length) put(c0, 1, { v: 'Ingen kampagner i inddelingen.', s: { ...BODY, color: THEME.muted } });
 

@@ -67,7 +67,7 @@ export const varegruppeTools = [
             url: mapping.url,
             tab: mapping.tab,
             groups: [...groups.values()].map((g) => ({ vg: g.vg, vgName: g.vgName, campaigns: g.campaigns, dg: [...g.dg].join(', ') })),
-            campaigns: mapping.rows.map((r) => compact({ vg: r.vg, vgName: r.vgName, adType: r.adType, campaign: r.campaign, campaignId: r.campaignId, dg: r.dg, note: r.note })),
+            campaigns: mapping.rows.map((r) => compact({ vg: r.vg, vgName: r.vgName, adType: r.adType, campaign: r.campaign, campaignId: r.campaignId, dg: r.dg, freight: r.freight, note: r.note })),
           },
           report: {
             sheet: report.name,
@@ -84,7 +84,7 @@ export const varegruppeTools = [
   defineWrite({
     name: 'write_varegruppe_month',
     kind: 'write',
-    description: `Make (or make again) a month tab in the team's "${VG_REPORT_NAME}" Google Sheet – laid out 1:1 like the Google Ads varegruppe report: per VG-navn and ad type spend, revenue, conversions, ROAS, DG, DB and DB %, sums ex. brand / brand / total, the summary per VG-navn, and every campaign with its numbers. Microsoft's campaign report for the month is joined with "${VG_MAPPING_NAME}" (by campaign ID, then name); campaigns not in the mapping are shown as "Ikke allokeret". A month in progress runs to today. Use it when the user asks for the Bing varegrupper / varegruppe-rapport for a month. The card shows the numbers before anything is written; only that month's tab (and its cells in Overblik) is written.`,
+    description: `Make (or make again) a month tab in the team's "${VG_REPORT_NAME}" Google Sheet – laid out 1:1 like the Google Ads varegruppe report: per VG-navn and ad type spend, revenue, conversions, ROAS, DB (= revenue × DG − freight × conversions − spend) and DB %, sums ex. brand / brand / total, the summary per VG-navn, and every campaign with its numbers. Microsoft's campaign report for the month is joined with "${VG_MAPPING_NAME}" (by campaign ID, then name); campaigns not in the mapping are shown as "Ikke allokeret". A month in progress runs to today. Use it when the user asks for the Bing varegrupper / varegruppe-rapport for a month. The card shows the numbers before anything is written; only that month's tab (and its cells in Overblik) is written.`,
     schema: z.object({
       month: z.string().min(3).max(40).describe(MONTH_HELP),
       reason: z.string().describe('Why, in Danish – shown on the card.'),
@@ -111,10 +111,13 @@ export const varegruppeTools = [
       );
       for (const c of data.unallocated) lines.push({ entity: c.campaign, entityId: c.campaignId, field: 'Ikke allokeret (mangler i inddelingen)', after: `${kr(c.spend)} · ${kr(c.revenue)}` });
       const dgMissing = data.campaigns.filter((c) => c.dgFrom);
+      const freightMissing = data.campaigns.filter((c) => c.freightNote && (c.spend || c.conversions));
       const notes = [
         `${rangeLabel(range)} – Microsoft Advertising, ${numbers.length} kampagner med tal.`,
+        'DB = Omsætning × DG − Fragt × Konverteringer − Ad spend (DG og fragt pr. konvertering fra inddelingen).',
         `Fanen "${title}" ${exists ? 'findes og laves forfra' : 'oprettes'} i ${VG_REPORT_NAME}; Overblik får månedens tal. Intet andet ændres, og ${VG_MAPPING_NAME} læses kun.`,
         ...(dgMissing.length ? [`${dgMissing.length} kampagne(r) mangler DG i inddelingen – den mest brugte DG i varegruppen er brugt (står som note i arket).`] : []),
+        ...(freightMissing.length ? [`${freightMissing.length} kampagne(r) mangler fragt i inddelingen – regnet som 0 kr.`] : []),
         ...(data.unallocated.length ? [`${data.unallocated.length} kampagne(r) med forbrug står ikke i inddelingen og vises som "Ikke allokeret". Tilføj dem i ${VG_MAPPING_NAME} og lav måneden igen.`] : []),
       ];
       return {
