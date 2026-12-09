@@ -377,10 +377,13 @@ export const THEME = {
   line: '#ebebef',
   white: '#ffffff',
   negative: '#d93025',
-  /** Indtjening: positive, negative, zero – the Google Ads report's colours. */
-  earnPositive: '#34a853',
-  earnNegative: '#ff0000',
-  earnZero: '#ff9900',
+  /** Indtjening: positive, negative, zero – soft backgrounds with darker text. */
+  earnPositive: '#dff1e5',
+  earnPositiveText: '#1e7b44',
+  earnNegative: '#fbe1de',
+  earnNegativeText: '#b3261e',
+  earnZero: '#fcefd2',
+  earnZeroText: '#8a5a00',
 } as const;
 
 export const FORMATS = {
@@ -742,14 +745,14 @@ export function monthFormatRequests(sheetId: number, t: MonthTab): Record<string
     range(summaryFrom, summaryEnd + 1, 15, 17),
     range(campaignsFrom, campaignsTo + 1, 7, 9),
   ];
-  const sign = (type: 'NUMBER_GREATER' | 'NUMBER_LESS' | 'NUMBER_EQ', bg: string) => ({
+  const sign = (type: 'NUMBER_GREATER' | 'NUMBER_LESS' | 'NUMBER_EQ', bg: string, text: string) => ({
     addConditionalFormatRule: {
       index: 0,
       rule: {
         ranges: earnings,
         booleanRule: {
           condition: { type, values: [{ userEnteredValue: '0' }] },
-          format: { backgroundColorStyle: rgb(bg), textFormat: { foregroundColorStyle: rgb(THEME.white) } },
+          format: { backgroundColorStyle: rgb(bg), textFormat: { foregroundColorStyle: rgb(text) } },
         },
       },
     },
@@ -766,9 +769,9 @@ export function monthFormatRequests(sheetId: number, t: MonthTab): Record<string
     { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 56 }, fields: 'pixelSize' } },
     { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 1, endIndex: 3 }, properties: { pixelSize: 36 }, fields: 'pixelSize' } },
     { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 3, endIndex: t.grid.length }, properties: { pixelSize: 30 }, fields: 'pixelSize' } },
-    sign('NUMBER_EQ', THEME.earnZero),
-    sign('NUMBER_LESS', THEME.earnNegative),
-    sign('NUMBER_GREATER', THEME.earnPositive),
+    sign('NUMBER_EQ', THEME.earnZero, THEME.earnZeroText),
+    sign('NUMBER_LESS', THEME.earnNegative, THEME.earnNegativeText),
+    sign('NUMBER_GREATER', THEME.earnPositive, THEME.earnPositiveText),
   ];
 }
 
