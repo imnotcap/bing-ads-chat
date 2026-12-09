@@ -4,6 +4,7 @@ import {
   VG_REPORT_ID,
   argSeparator,
   buildMonth,
+  dbOf,
   gridValues,
   localFormula,
   monthRange,
@@ -26,7 +27,7 @@ const MAPPING: unknown[][] = [
   ['Varegrupper - Inddeling Bing'],
   [],
   ['VG', 'VG-navn', 'Annoncetype', 'Kampagne', 'Kampagne ID', 'DG', 'Fragt', 'Bemærkninger'],
-  [13, 'Akustik', 'Søgning', 'Akustik | Search', 111, '55%', '', ''],
+  [13, 'Akustik', 'Søgning', 'Akustik | Search', 111, '55%', 400, ''],
   [13, 'Akustik', 'Shopping', 'Akustik | Shopping', 112, 0.55, '', ''],
   [13, 'Akustik', 'Performance Max', 'Akustik | PMax', 113, '', '', ''],
   [0, 'Brand', 'Søgning', 'Brand | Exact', 100, 60, '', ''],
@@ -105,10 +106,12 @@ describe('the month', () => {
 
   it('sums per product group and ad type, brand apart', () => {
     const search = data.groups.find((g) => g.vgName === 'Akustik' && g.type === 'Search')!;
-    expect(search).toMatchObject({ spend: 1000, revenue: 3000, db: 650 });
+    // 3000 × 55 % − 3 konv. × 400 kr. fragt − 1000
+    expect(search).toMatchObject({ spend: 1000, revenue: 3000, db: -550 });
     expect(data.names).toEqual(['Akustik', 'Whiteboards']);
     const t = monthTotals(data);
     expect(t.brand).toMatchObject({ spend: 100, revenue: 5000, db: 2900 });
+    expect(data.campaigns.find((c) => c.campaign === 'Akustik | PMax')!.freightNote).toMatch(/Fragt mangler/);
     expect(t.exBrand.spend).toBe(1700);
     expect(t.total.spend).toBe(1800);
     expect(t.unallocated.spend).toBe(50);
@@ -151,6 +154,16 @@ describe('the month tab', () => {
     expect(cell(g0, 6)?.f).toBe(`=IF(D${g0 + 1}=0,0,E${g0 + 1}/D${g0 + 1})`);
     expect(cell(tab.rows.totals, 2)?.v).toBe('Ex. Brand');
     expect(cell(tab.rows.totals, 3)?.f).toContain('"<>Brand"');
+  });
+
+  it('takes freight off DB like the Google Ads report', () => {
+    // Arkivering in Google Ads, November 2026: 35.610,40 × 40 % − 5,9 konv. × 400 − 4.798,91 (the sheet: 7.085,44 with 5,8995 konv.)
+    expect(dbOf(35610.4, 0.4, 400, 5.9, 4798.91)).toBe(7085.25);
+    const row = tab.grid.slice(tab.rows.campaignsFrom).find((r) => r[10]?.v === 'Akustik | Search')!;
+    const r = tab.grid.indexOf(row) + 1;
+    expect(row[7]?.f).toBe(`=E${r}*I${r}-F${r}*M${r}-D${r}`);
+    expect(row[12]?.v).toBe(400);
+    expect(tab.grid[tab.rows.campaignsFrom - 1]![12]?.v).toBe('Fragt pr. konv.');
   });
 
   it('lists every campaign with typed numbers, unallocated last', () => {
