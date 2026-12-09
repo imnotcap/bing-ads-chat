@@ -377,9 +377,13 @@ export const THEME = {
   line: '#ebebef',
   white: '#ffffff',
   negative: '#d93025',
-  roasLow: '#f16f6a',
-  roasMid: '#f4c455',
-  roasHigh: '#37aa66',
+  /** Indtjening: positive, negative, zero – soft backgrounds with darker text. */
+  earnPositive: '#dff1e5',
+  earnPositiveText: '#1e7b44',
+  earnNegative: '#fbe1de',
+  earnNegativeText: '#b3261e',
+  earnZero: '#fcefd2',
+  earnZeroText: '#8a5a00',
 } as const;
 
 export const FORMATS = {
@@ -722,7 +726,7 @@ export function monthTab(d: MonthData, opts: { by: string; madeOn: string; fetch
   return { title: monthTitle(d.month), grid, width: W, rows: { groupsFrom: g0, groupsTo: g1, totals, summaryFrom: s0, summaryTo: s1, summaryEnd: si, campaignsFrom: c0, campaignsTo: c1 }, merges };
 }
 
-/** Everything else the month tab needs: merges, sizes, frozen rows, no gridlines, ROAS colours, red negative DB. */
+/** Everything else the month tab needs: merges, sizes, frozen rows, no gridlines, and the earnings colours (green / red / orange on Indtjening). */
 export function monthFormatRequests(sheetId: number, t: MonthTab): Record<string, unknown>[] {
   const range = (r0: number, r1: number, c0: number, c1: number) => ({ sheetId, startRowIndex: r0, endRowIndex: r1, startColumnIndex: c0, endColumnIndex: c1 });
   const widths: [number, number, number][] = [
@@ -735,8 +739,24 @@ export function monthFormatRequests(sheetId: number, t: MonthTab): Record<string
     [11, 17, 115],
   ];
   const { groupsFrom, totals, summaryFrom, summaryEnd, campaignsFrom, campaignsTo } = t.rows;
-  const roasRanges = [range(groupsFrom, totals + 3, 6, 7), range(summaryFrom, summaryEnd + 1, 14, 15), range(campaignsFrom, campaignsTo + 1, 6, 7)];
-  const dbRanges = [range(groupsFrom, totals + 3, 7, 8), range(summaryFrom, summaryEnd + 1, 15, 16), range(campaignsFrom, campaignsTo + 1, 7, 8)];
+  // Colours on the earnings columns (Indtjening DKK and %), not on ROAS – like the Google Ads report.
+  const earnings = [
+    range(groupsFrom, totals + 3, 7, 9),
+    range(summaryFrom, summaryEnd + 1, 15, 17),
+    range(campaignsFrom, campaignsTo + 1, 7, 9),
+  ];
+  const sign = (type: 'NUMBER_GREATER' | 'NUMBER_LESS' | 'NUMBER_EQ', bg: string, text: string) => ({
+    addConditionalFormatRule: {
+      index: 0,
+      rule: {
+        ranges: earnings,
+        booleanRule: {
+          condition: { type, values: [{ userEnteredValue: '0' }] },
+          format: { backgroundColorStyle: rgb(bg), textFormat: { foregroundColorStyle: rgb(text) } },
+        },
+      },
+    },
+  });
   return [
     {
       updateSheetProperties: {
@@ -749,38 +769,9 @@ export function monthFormatRequests(sheetId: number, t: MonthTab): Record<string
     { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 56 }, fields: 'pixelSize' } },
     { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 1, endIndex: 3 }, properties: { pixelSize: 36 }, fields: 'pixelSize' } },
     { updateDimensionProperties: { range: { sheetId, dimension: 'ROWS', startIndex: 3, endIndex: t.grid.length }, properties: { pixelSize: 30 }, fields: 'pixelSize' } },
-    {
-      addConditionalFormatRule: {
-        index: 0,
-        rule: {
-          ranges: roasRanges,
-          gradientRule: {
-            minpoint: { colorStyle: rgb(THEME.roasLow), type: 'NUMBER', value: '2' },
-            midpoint: { colorStyle: rgb(THEME.roasMid), type: 'NUMBER', value: '3' },
-            maxpoint: { colorStyle: rgb(THEME.roasHigh), type: 'NUMBER', value: '4' },
-          },
-        },
-      },
-    },
-    {
-      addConditionalFormatRule: {
-        index: 1,
-        rule: {
-          ranges: dbRanges,
-          booleanRule: { condition: { type: 'NUMBER_LESS', values: [{ userEnteredValue: '0' }] }, format: { textFormat: { foregroundColorStyle: rgb(THEME.negative) } } },
-        },
-      },
-    },
-    // Keep the ROAS gradient off rows with no spend (ROAS 0 would show red).
-    {
-      addConditionalFormatRule: {
-        index: 0,
-        rule: {
-          ranges: roasRanges,
-          booleanRule: { condition: { type: 'NUMBER_EQ', values: [{ userEnteredValue: '0' }] }, format: { backgroundColorStyle: rgb(THEME.white), textFormat: { foregroundColorStyle: rgb(THEME.muted) } } },
-        },
-      },
-    },
+    sign('NUMBER_EQ', THEME.earnZero, THEME.earnZeroText),
+    sign('NUMBER_LESS', THEME.earnNegative, THEME.earnNegativeText),
+    sign('NUMBER_GREATER', THEME.earnPositive, THEME.earnPositiveText),
   ];
 }
 
