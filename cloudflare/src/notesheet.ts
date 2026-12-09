@@ -12,7 +12,7 @@
 import { GOOGLE_TOKEN_URL, GoogleAdsError, assertAllowedServiceAccount, signAssertion, type FetchLike, type GoogleToken, type ServiceAccountKey } from './googleAds';
 
 export const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
-const API = 'https://sheets.googleapis.com/v4/spreadsheets/';
+export const API = 'https://sheets.googleapis.com/v4/spreadsheets/';
 
 /** The columns a note has, by their headings in the sheet. */
 export const NOTE_FIELDS = ['Dato', 'Tid', 'Kampagne', 'Annoncegruppe', 'Emne', 'Status', 'Etiket', 'Kommentar'] as const;
@@ -122,7 +122,7 @@ export function sheetsError(status: number, text: string, who: string): SheetErr
   return new SheetError(`Google Sheets svarede ${status}: ${message}`, 'api');
 }
 
-async function call<T>(fetchFn: FetchLike, token: string, url: string, init: RequestInit = {}, who = ''): Promise<T> {
+export async function call<T>(fetchFn: FetchLike, token: string, url: string, init: RequestInit = {}, who = ''): Promise<T> {
   const res = await fetchFn(url, { ...init, headers: { ...(init.headers ?? {}), Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
   const text = await res.text();
   if (!res.ok) throw sheetsError(res.status, text, who);
@@ -131,8 +131,8 @@ async function call<T>(fetchFn: FetchLike, token: string, url: string, init: Req
 
 /* ----------------------------------- the layout ----------------------------------- */
 
-const quote = (title: string) => `'${title.replace(/'/g, "''")}'`;
-const colName = (i: number) => {
+export const quote = (title: string) => `'${title.replace(/'/g, "''")}'`;
+export const colName = (i: number) => {
   let s = '';
   for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
   return s;
@@ -225,7 +225,7 @@ export function pickWord(wanted: string[], known: string[]): string {
 }
 
 /** A text cell that Sheets would read as a formula gets a leading apostrophe. */
-const safe = (v: string) => (/^[=+\-@]/.test(v) ? `'${v}` : v);
+export const safe = (v: string) => (/^[=+\-@]/.test(v) ? `'${v}` : v);
 
 const timeParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Copenhagen', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 

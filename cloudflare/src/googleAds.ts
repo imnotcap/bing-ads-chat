@@ -20,6 +20,7 @@
  * No imports through the app's `@/` alias (the Worker is bundled without it).
  */
 import type { CampaignStructure, DAd, DAdGroup, DListingNode, DNegative, DSearchTerm, DetailMetrics, MatchKind, NegativeDetail } from '../../src/features/audit/detail';
+import { addSeg, emptyHours, googleDevice, googleNetwork, type CampaignBaseline, type ConversionDef, type DeviceKey, type PlatformBaseline, type ScheduleSlot, type WeekDay } from '../../src/features/audit/baseline';
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -632,4 +633,178 @@ export async function readAds(reader: GoogleAdsReader, campaignId: string): Prom
       finalUrls: r.adGroupAd?.ad?.finalUrls ?? [],
     })),
   };
+}
+
+/* ------------------------------ the audit's baseline ------------------------------ */
+
+const MINUTE: Record<string, number> = { ZERO: 0, FIFTEEN: 0.25, THIRTY: 0.5, FORTY_FIVE: 0.75 };
+const DAY: Record<string, WeekDay> = { MONDAY: 'monday', TUESDAY: 'tuesday', WEDNESDAY: 'wednesday', THURSDAY: 'thursday', FRIDAY: 'friday', SATURDAY: 'saturday', SUNDAY: 'sunday' };
+const share = (v: unknown) => (v === undefined || v === null || v === '' ? null : Number(v));
+
+interface SegRow {
+  campaign?: { id?: string; networkSettings?: { targetSearchNetwork?: boolean; targetContentNetwork?: boolean } };
+  segments?: { adNetworkType?: string; device?: string; hour?: number; conversionActionName?: string };
+  metrics?: MetricsRow & { allConversions?: number; searchImpressionShare?: number; searchBudgetLostImpressionShare?: number; searchRankLostImpressionShare?: number };
+  adGroupCriterion?: { qualityInfo?: { qualityScore?: number } };
+  adGroupAd?: { adStrength?: string };
+  campaignCriterion?: {
+    type?: string;
+    bidModifier?: number;
+    device?: { type?: string };
+    adSchedule?: { dayOfWeek?: string; startHour?: number; startMinute?: string; endHour?: number; endMinute?: string };
+  };
+  conversionAction?: {
+    name?: string;
+    status?: string;
+    category?: string;
+    primaryForGoal?: boolean;
+    includeInConversionsMetric?: boolean;
+    countingType?: string;
+    clickThroughLookbackWindowDays?: string | number;
+    viewThroughLookbackWindowDays?: string | number;
+    attributionModelSettings?: { attributionModel?: string };
+    valueSettings?: { defaultValue?: number; alwaysUseDefaultValue?: boolean };
+  };
+}
+
+/**
+ * What the audit compares before the numbers (baseline.ts): the conversion actions and how
+ * they count, and per campaign the networks, devices and hours it ran on, its impression share,
+ * quality score, ad strength, network settings, ad schedule and device adjustments. Every part
+ * on its own – a part Google refuses is named in `missing`, the rest still comes back.
+ */
+export async function readGoogleBaseline(reader: GoogleAdsReader, account: GoogleAccount, from: string, to: string): Promise<PlatformBaseline> {
+  const when = period(from, to);
+  const missing: string[] = [];
+  const part = async <T>(name: string, query: string): Promise<T[]> => {
+    try {
+      return await reader.rows<T>(query);
+    } catch (e) {
+      if (!(e instanceof GoogleAdsError) || e.kind === 'auth' || e.kind === 'access') throw e;
+      missing.push(name);
+      return [];
+    }
+  };
+  const live = "campaign.status != 'REMOVED'";
+  const metricCols = 'metrics.impressions, metrics.clicks, metrics.cost_micros, metrics.conversions, metrics.conversions_value';
+  // The first one alone: it settles the API version, so the rest do not each look for it.
+  const actions = await part<SegRow>(
+    'konverteringshandlinger',
+    "SELECT conversion_action.name, conversion_action.status, conversion_action.category, conversion_action.primary_for_goal, conversion_action.include_in_conversions_metric, conversion_action.counting_type, conversion_action.click_through_lookback_window_days, conversion_action.view_through_lookback_window_days, conversion_action.attribution_model_settings.attribution_model, conversion_action.value_settings.default_value, conversion_action.value_settings.always_use_default_value FROM conversion_action WHERE conversion_action.status != 'REMOVED'",
+  );
+  const [recent, settings, networks, devices, hours, is, qs, strength, criteria] = await Promise.all([
+    part<SegRow>('konverteringer pr. handling', `SELECT segments.conversion_action_name, metrics.all_conversions FROM customer WHERE ${when}`),
+    part<SegRow>('netværksindstillinger', `SELECT campaign.id, campaign.network_settings.target_search_network, campaign.network_settings.target_content_network FROM campaign WHERE ${live}`),
+    part<SegRow>('netværk', `SELECT campaign.id, segments.ad_network_type, ${metricCols} FROM campaign WHERE ${live} AND ${when}`),
+    part<SegRow>('enheder', `SELECT campaign.id, segments.device, ${metricCols} FROM campaign WHERE ${live} AND ${when}`),
+    part<SegRow>('timer', `SELECT campaign.id, segments.hour, metrics.clicks, metrics.cost_micros, metrics.conversions FROM campaign WHERE ${live} AND ${when}`),
+    part<SegRow>(
+      'visningsandel',
+      `SELECT campaign.id, metrics.search_impression_share, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share FROM campaign WHERE ${live} AND campaign.advertising_channel_type IN ('SEARCH', 'SHOPPING') AND ${when}`,
+    ),
+    part<SegRow>('kvalitetsscore', `SELECT campaign.id, ad_group_criterion.quality_info.quality_score, metrics.impressions FROM keyword_view WHERE ${when} AND metrics.impressions > 0`),
+    part<SegRow>('annoncestyrke', `SELECT campaign.id, ad_group_ad.ad_strength FROM ad_group_ad WHERE ad_group_ad.status = 'ENABLED' AND ad_group_ad.ad.type = 'RESPONSIVE_SEARCH_AD' AND ${live}`),
+    part<SegRow>(
+      'annonceplan og enheder',
+      `SELECT campaign.id, campaign_criterion.type, campaign_criterion.bid_modifier, campaign_criterion.device.type, campaign_criterion.ad_schedule.day_of_week, campaign_criterion.ad_schedule.start_hour, campaign_criterion.ad_schedule.start_minute, campaign_criterion.ad_schedule.end_hour, campaign_criterion.ad_schedule.end_minute FROM campaign_criterion WHERE campaign_criterion.type IN ('AD_SCHEDULE', 'DEVICE') AND ${live}`,
+    ),
+  ]);
+
+  const recentBy = new Map<string, number>();
+  for (const r of recent) {
+    const n = r.segments?.conversionActionName ?? '';
+    if (n) recentBy.set(n, (recentBy.get(n) ?? 0) + num(r.metrics?.allConversions));
+  }
+  const conversions: ConversionDef[] = actions.map((r) => {
+    const a = r.conversionAction ?? {};
+    const value = a.valueSettings?.alwaysUseDefaultValue ? 'fixed' : 'variable';
+    const name = a.name ?? '';
+    return {
+      name,
+      active: a.status === 'ENABLED',
+      category: a.category ?? '',
+      counted: a.includeInConversionsMetric ?? a.primaryForGoal ?? false,
+      countType: a.countingType === 'ONE_PER_CLICK' ? 'unique' : a.countingType === 'MANY_PER_CLICK' ? 'all' : null,
+      clickWindowDays: a.clickThroughLookbackWindowDays !== undefined ? num(a.clickThroughLookbackWindowDays) : null,
+      viewWindowDays: a.viewThroughLookbackWindowDays !== undefined ? num(a.viewThroughLookbackWindowDays) : null,
+      attribution: a.attributionModelSettings?.attributionModel ?? null,
+      value,
+      defaultValue: a.valueSettings?.defaultValue ?? null,
+      tracking: null,
+      recent: missing.includes('konverteringer pr. handling') ? null : (recentBy.get(name) ?? 0),
+    };
+  });
+
+  const byId = new Map<string, CampaignBaseline>();
+  const camp = (id: unknown) => {
+    const k = String(id ?? '');
+    let c = byId.get(k);
+    if (!c) {
+      c = { id: k, networks: {}, devices: {} };
+      byId.set(k, c);
+    }
+    return c;
+  };
+  const seg = (m: MetricsRow | undefined) => metricsOf(m);
+  for (const r of settings) {
+    const c = camp(r.campaign?.id);
+    const n = r.campaign?.networkSettings;
+    c.settings = { partners: n?.targetSearchNetwork ?? null, audience: n?.targetContentNetwork ?? null };
+  }
+  for (const r of networks) {
+    const c = camp(r.campaign?.id);
+    const k = googleNetwork(r.segments?.adNetworkType);
+    c.networks[k] = addSeg(c.networks[k], seg(r.metrics));
+  }
+  for (const r of devices) {
+    const c = camp(r.campaign?.id);
+    const k = googleDevice(r.segments?.device);
+    c.devices[k] = addSeg(c.devices[k], seg(r.metrics));
+  }
+  for (const r of hours) {
+    const c = camp(r.campaign?.id);
+    const h = num(r.segments?.hour);
+    if (h < 0 || h > 23) continue;
+    c.hours ??= emptyHours();
+    c.hours.clicks[h]! += num(r.metrics?.clicks);
+    c.hours.spend[h]! += micros(r.metrics?.costMicros) ?? 0;
+    c.hours.conversions[h]! += num(r.metrics?.conversions);
+  }
+  for (const r of is) {
+    const c = camp(r.campaign?.id);
+    c.impressionShare = { share: share(r.metrics?.searchImpressionShare), lostBudget: share(r.metrics?.searchBudgetLostImpressionShare), lostRank: share(r.metrics?.searchRankLostImpressionShare) };
+  }
+  const qsSum = new Map<string, { w: number; s: number }>();
+  for (const r of qs) {
+    const q = num(r.adGroupCriterion?.qualityInfo?.qualityScore);
+    const w = num(r.metrics?.impressions);
+    if (!q || !w) continue;
+    const k = String(r.campaign?.id ?? '');
+    const x = qsSum.get(k) ?? { w: 0, s: 0 };
+    qsSum.set(k, { w: x.w + w, s: x.s + q * w });
+  }
+  for (const [k, x] of qsSum) camp(k).qualityScore = x.w ? x.s / x.w : null;
+  for (const r of strength) {
+    const c = camp(r.campaign?.id);
+    const k = r.adGroupAd?.adStrength ?? 'UNKNOWN';
+    c.adStrength = { ...(c.adStrength ?? {}), [k]: (c.adStrength?.[k] ?? 0) + 1 };
+  }
+  if (!missing.includes('annonceplan og enheder')) for (const c of byId.values()) c.schedule = [];
+  for (const r of criteria) {
+    const c = camp(r.campaign?.id);
+    const cc = r.campaignCriterion ?? {};
+    // Google's modifier is a factor (1.2 = +20 %, 0 = excluded); missing = no change.
+    const adjust = cc.bidModifier === undefined || cc.bidModifier === null ? 0 : Math.round((Number(cc.bidModifier) - 1) * 100);
+    if (cc.type === 'DEVICE') {
+      const d: DeviceKey = googleDevice(cc.device?.type);
+      c.deviceAdjust = { ...(c.deviceAdjust ?? {}), [d]: adjust };
+    } else if (cc.type === 'AD_SCHEDULE' && cc.adSchedule) {
+      const s = cc.adSchedule;
+      const day = DAY[s.dayOfWeek ?? ''];
+      if (!day) continue;
+      const slot: ScheduleSlot = { day, from: num(s.startHour) + (MINUTE[s.startMinute ?? ''] ?? 0), to: num(s.endHour) + (MINUTE[s.endMinute ?? ''] ?? 0), adjustment: adjust };
+      c.schedule = [...(c.schedule ?? []), slot];
+    }
+  }
+  return { timeZone: account.timeZone, currency: account.currency, conversions, campaigns: [...byId.values()].filter((c) => c.id), ...(missing.length ? { missing } : {}) };
 }

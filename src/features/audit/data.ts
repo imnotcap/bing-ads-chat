@@ -11,6 +11,8 @@ import { getBackend } from '@/bing/backend';
 import { useAccount } from '@/stores/account';
 import { useConnection } from '@/stores/connection';
 import { bingAds, bingNegatives, bingProducts, bingSearchTerms, bingShownItems, bingStructure } from './bingDetail';
+import { bingBaseline, bingCampaignSetup, bingPlacements } from './bingBaseline';
+import type { PlatformBaseline } from './baseline';
 import type { DetailData, DetailPart } from './detail';
 import { applyOp, type AuditOp } from './ops';
 import type { CampaignAudit } from './steps';
@@ -33,7 +35,8 @@ export function useAudits() {
 /** The same steps marked the same way, the same match and the same note text. */
 function sameMarks(a: CampaignAudit, b: CampaignAudit): boolean {
   const marks = (x: CampaignAudit) => JSON.stringify(Object.entries(x.steps).map(([k, m]) => [k, m?.status]).sort());
-  return a.googleId === b.googleId && (a.note?.text ?? '') === (b.note?.text ?? '') && marks(a) === marks(b);
+  const caveats = (x: CampaignAudit) => JSON.stringify((x.caveats ?? []).map((c) => [c.id, c.text]));
+  return a.googleId === b.googleId && (a.note?.text ?? '') === (b.note?.text ?? '') && marks(a) === marks(b) && caveats(a) === caveats(b);
 }
 
 /** Applies a change at once, then stores it; on a failure the checklist is fetched again. */
@@ -185,6 +188,69 @@ export async function refreshDetail(googleId: string | null | undefined, campaig
   ]);
 }
 
+/* ---------------------------------- baseline ---------------------------------- */
+
+const googleBaselineKey = (range: DateRange) => ['google-baseline', range.from, range.to] as const;
+
+/** Google's side of the baseline for the period (read only; the workspace keeps it for a day). */
+export function useGoogleBaseline(range: DateRange, enabled: boolean) {
+  return useQuery({
+    queryKey: googleBaselineKey(range),
+    enabled,
+    retry: false,
+    queryFn: () => api<{ fetchedAt: number; data: PlatformBaseline; error?: string }>(`/workspace/google/baseline?from=${range.from}&to=${range.to}`),
+  });
+}
+
+/** Microsoft's side: a handful of reports for the whole account (kept 30 minutes). */
+export function useBingBaseline(range: DateRange, enabled = true) {
+  const accountId = useConnection((s) => s.accountId);
+  const mode = useConnection((s) => s.mode);
+  return useQuery({
+    queryKey: ['bing-baseline', mode, accountId, range.from, range.to],
+    enabled: enabled && !!accountId,
+    retry: false,
+    staleTime: 1_800_000,
+    queryFn: () => bingBaseline(accountId!, range),
+  });
+}
+
+/** Microsoft's publishers (partner and audience placements) for the period. */
+export function useBingPlacements(range: DateRange, enabled = true) {
+  const accountId = useConnection((s) => s.accountId);
+  const mode = useConnection((s) => s.mode);
+  return useQuery({
+    queryKey: ['bing-placements', mode, accountId, range.from, range.to],
+    enabled: enabled && !!accountId,
+    retry: false,
+    staleTime: 1_800_000,
+    queryFn: () => bingPlacements(accountId!, range),
+  });
+}
+
+/** One Microsoft campaign's network setting, ad schedule and device adjustments. */
+export function useBingCampaignSetup(campaignId: string, enabled = true) {
+  const accountId = useConnection((s) => s.accountId);
+  const mode = useConnection((s) => s.mode);
+  return useQuery({
+    queryKey: ['bing-campaign-setup', mode, accountId, campaignId],
+    enabled: enabled && !!accountId,
+    retry: false,
+    staleTime: 300_000,
+    queryFn: () => bingCampaignSetup(accountId!, campaignId),
+  });
+}
+
+/** Opdatér for the baseline: both sides read again (Google at most every 10 minutes). */
+export async function refreshBaseline(range: DateRange, google: boolean) {
+  await Promise.all([
+    google ? api<unknown>(`/workspace/google/baseline?from=${range.from}&to=${range.to}&refresh=1`).then((fresh) => queryClient.setQueryData(googleBaselineKey(range), fresh)) : null,
+    queryClient.invalidateQueries({ queryKey: ['bing-baseline'] }),
+    queryClient.invalidateQueries({ queryKey: ['bing-placements'] }),
+    queryClient.invalidateQueries({ queryKey: ['bing-campaign-setup'] }),
+  ]);
+}
+
 /* ---------------------------------- period ---------------------------------- */
 
 export type AuditPeriod = '30' | '90' | 'year';
@@ -219,6 +285,9 @@ export const useAuditUi = create<{
   tab: CompareTab | null;
   /** How "Alle kampagner" is ordered. */
   sort: AuditSort;
+  /** The baseline (comparison basis) folded out – it reads a handful of reports, so only when asked. */
+  baselineOpen: boolean;
+  setBaselineOpen: (v: boolean) => void;
   select: (id: string | null) => void;
   setSort: (s: AuditSort) => void;
   setPeriod: (p: AuditPeriod) => void;
@@ -229,6 +298,8 @@ export const useAuditUi = create<{
   tab: null,
   // What to take first: active, not finished, biggest Google revenue.
   sort: 'priority',
+  baselineOpen: false,
+  setBaselineOpen: (baselineOpen) => set({ baselineOpen }),
   select: (selected) => set({ selected }),
   setSort: (sort) => set({ sort }),
   setPeriod: (period) => set({ period }),

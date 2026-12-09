@@ -179,6 +179,55 @@ export interface WorkspaceInfo {
     connectedAt: number | null;
     error: string | null;
   };
+  /**
+   * The monthly report sheet (cloudflare/src/reportsheet.ts): a tab per month ("November 26")
+   * with a row per campaign and the totals, picked up by its Oversigt. The app fetches the
+   * month from Microsoft and the Worker writes it. Missing on Workers older than the sheet.
+   */
+  reportsheet?: {
+    connected: boolean;
+    name: string | null;
+    url: string | null;
+    serviceAccount: string | null;
+    accountId: string | null;
+    accountName: string | null;
+    auto: boolean;
+    /** The month tabs in the sheet ("2026-11"), as last read. */
+    tabs: ReportSheetTab[];
+    written: Record<string, ReportSheetWrite>;
+    hasOverview: boolean;
+    connectedBy: string | null;
+    connectedAt: number | null;
+    error: string | null;
+  };
+}
+
+export interface ReportSheetTab {
+  month: string;
+  title: string;
+  sheetId: number;
+  hidden?: boolean;
+}
+
+/** The app's last write of a month: when, by whom, how many campaigns, and the last day covered. */
+export interface ReportSheetWrite {
+  at: number;
+  by: string;
+  rows: number;
+  through: string;
+  auto?: boolean;
+  created?: boolean;
+}
+
+/** What writing a month did. */
+export interface ReportMonthResult {
+  month: string;
+  title: string;
+  created: boolean;
+  rows: number;
+  through: string;
+  overview: string | null;
+  skipped?: boolean;
 }
 
 export interface AdsAccess {

@@ -42,6 +42,10 @@ export const REPORT_DEFS: Record<ReportKind, ReportDef> = {
   adgroupdevice: { type: 'AdGroupPerformanceReportRequest', dimensions: ['CampaignId', 'CampaignName', 'AdGroupId', 'AdGroupName', 'DeviceType'] },
   adgroupagegender: { type: 'AgeGenderAudienceReportRequest', dimensions: ['CampaignId', 'CampaignName', 'AdGroupId', 'AdGroupName', 'AgeGroup', 'Gender'] },
   adgroupgeo: { type: 'GeographicPerformanceReportRequest', dimensions: ['CampaignId', 'CampaignName', 'AdGroupId', 'AdGroupName', 'Country', 'State'] },
+  campaignnetwork: { type: 'CampaignPerformanceReportRequest', dimensions: ['CampaignId', 'CampaignName', 'Network'] },
+  campaigndevice: { type: 'CampaignPerformanceReportRequest', dimensions: ['CampaignId', 'CampaignName', 'DeviceType'] },
+  campaignhour: { type: 'CampaignPerformanceReportRequest', dimensions: ['CampaignId', 'CampaignName'], aggregation: 'HourOfDay' },
+  publisher: { type: 'PublisherUsagePerformanceReportRequest', dimensions: ['CampaignId', 'CampaignName', 'PublisherUrl'] },
   impressionshare: {
     type: 'CampaignPerformanceReportRequest',
     dimensions: [
@@ -115,6 +119,8 @@ const DIMENSION_MAP: Record<string, keyof ReportRow> = {
   City: 'city',
   AgeGroup: 'ageGroup',
   Gender: 'gender',
+  Network: 'network',
+  PublisherUrl: 'publisher',
 };
 
 const NUMERIC_DIMENSIONS: Record<string, keyof ReportRow> = {
@@ -134,7 +140,7 @@ export function normalizeReportRows(kind: ReportKind, raw: Record<string, string
     const row: ReportRow = {};
     for (const [col, value] of Object.entries(r)) {
       if (col === 'TimePeriod') {
-        if (kind === 'hourofday') row.hour = toNumber(value);
+        if (kind === 'hourofday' || kind === 'campaignhour') row.hour = toNumber(value);
         else if (kind === 'adgrouphourly') {
           // Hourly: "2026-11-02|13" – the date and the hour.
           const [d, h] = value.split('|');

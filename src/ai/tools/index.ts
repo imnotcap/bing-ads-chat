@@ -10,6 +10,7 @@ import { googleTools } from './google';
 import { metaTools } from './meta';
 import { metaExpertTools } from './metaExpert';
 import { metaMoreTools } from './metaMore';
+import { negativeTools } from './negatives';
 import { noteTools } from './notes';
 import { varegruppeTools } from './varegrupper';
 import { researchTools } from './research';
@@ -22,7 +23,7 @@ import { targetingReviewTools } from './targetingReview';
 import { trainingTools } from './training';
 import { writeTools } from './write';
 
-export const ALL_TOOLS: AnyTool[] = [...findTools, ...researchTools, ...adReviewTools, ...readTools, ...bidReviewTools, ...googleTools, ...inventarlandTools, ...writeTools, ...targetingTools, ...targetingReviewTools, ...stockTools, ...extensionTools, ...metaTools, ...metaExpertTools, ...metaMoreTools, ...noteTools, ...varegruppeTools, ...trainingTools, ...displayTools];
+export const ALL_TOOLS: AnyTool[] = [...findTools, ...researchTools, ...adReviewTools, ...readTools, ...negativeTools, ...bidReviewTools, ...googleTools, ...inventarlandTools, ...writeTools, ...targetingTools, ...targetingReviewTools, ...stockTools, ...extensionTools, ...metaTools, ...metaExpertTools, ...metaMoreTools, ...noteTools, ...varegruppeTools, ...trainingTools, ...displayTools];
 
 const byName = new Map(ALL_TOOLS.map((t) => [t.name, t]));
 

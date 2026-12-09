@@ -4,7 +4,7 @@
  * categories are listed at the bottom so they can be shown again.
  */
 import { AnimatePresence, motion } from 'motion/react';
-import { CalendarClock, FlaskConical, ImageIcon, ShieldCheck, Users, CalendarDays, ChevronDown, Crosshair, Eye, EyeOff, LayoutDashboard, LayoutGrid, Package, Plus, Search, SquareKanban, UserRound,
+import { Ban, CalendarClock, FileSpreadsheet, FlaskConical, ImageIcon, ShieldCheck, Users, CalendarDays, ChevronDown, Crosshair, Eye, EyeOff, LayoutDashboard, LayoutGrid, Package, Plus, Search, SquareKanban, UserRound,
   UsersRound, type LucideIcon } from '@/components/icons';
 import { useMemo, useState } from 'react';
 import { BrandIcon, type Brand } from '@/components/brand/BrandIcon';
@@ -261,6 +261,8 @@ export function DashboardSidebar({ section }: { section: 'dashboard' | 'planning
             nav('campaigns', 'Kampagner', LayoutGrid, 'campaigns'),
             nav('products', 'Produkter', Package, 'products'),
             nav('targeting', 'Målretning', Crosshair, 'targeting'),
+            nav('negatives', 'Negative søgeord', Ban, 'negatives'),
+            nav('reports', 'Rapporter', FileSpreadsheet, 'reports'),
           ]),
           branch('meta', 'Meta Ads', 'meta', [
             nav('meta', 'Overblik', LayoutDashboard, 'meta'),

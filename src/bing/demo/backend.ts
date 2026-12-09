@@ -515,6 +515,8 @@ export class DemoBackend implements AdsBackend {
 
   async runReport(accountId: string, spec: ReportSpec): Promise<ReportRow[]> {
     if (spec.kind === 'impressionshare') throw new Error('Visningsandel findes kun på rigtige Microsoft Advertising-konti.');
+    if (spec.kind === 'campaignnetwork' || spec.kind === 'campaigndevice' || spec.kind === 'campaignhour' || spec.kind === 'publisher')
+      throw new Error('Netværk, enheder, timer og placeringer pr. kampagne findes kun på rigtige Microsoft Advertising-konti.');
     await sleep(this.latencyMs * 2);
     const { kind, range, campaignIds } = spec;
     const days = this.sim.range(range.from, range.to);
