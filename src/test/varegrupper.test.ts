@@ -8,6 +8,7 @@ import {
   gridValues,
   localFormula,
   monthRange,
+  monthFormatRequests,
   monthTab,
   monthTitle,
   monthTotals,
@@ -184,6 +185,14 @@ describe('the month tab', () => {
     const values = gridValues(tab.grid, tab.width, ';');
     expect(values[tab.rows.groupsFrom]![6]).toBe(`=IF(D${tab.rows.groupsFrom + 1}=0;0;E${tab.rows.groupsFrom + 1}/D${tab.rows.groupsFrom + 1})`);
     expect(values.every((r) => r.length === tab.width)).toBe(true);
+  });
+
+  it('colours the earnings columns, not ROAS', () => {
+    const rules = monthFormatRequests(1, tab).filter((r) => 'addConditionalFormatRule' in r) as { addConditionalFormatRule: { rule: { ranges: { startColumnIndex: number; endColumnIndex: number }[]; gradientRule?: unknown } } }[];
+    expect(rules).toHaveLength(3);
+    expect(rules.every((r) => !r.addConditionalFormatRule.rule.gradientRule)).toBe(true);
+    const cols = rules[0]!.addConditionalFormatRule.rule.ranges.map((r) => [r.startColumnIndex, r.endColumnIndex]);
+    expect(cols).toEqual([[7, 9], [15, 17], [7, 9]]); // DB + DG % / Indtjening DKK + % / DB + DG %
   });
 
   it('reads the summary back', () => {
