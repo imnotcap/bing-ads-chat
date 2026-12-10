@@ -677,6 +677,8 @@ export interface AdsBackend {
   listAdExtensions?(accountId: string, kind: AdExtensionKind): Promise<AdExtensionInfo[]>;
   /** Every product id in the Merchant Center catalogue (lower case) with its title. */
   catalogItems?(accountId: string): Promise<Map<string, { id: string; title: string | null }>>;
+  /** The whole Merchant Center feed with approval status per product – also products that never showed or sold. */
+  merchantFeed?(accountId: string, signal?: AbortSignal): Promise<MerchantFeed>;
   /** The customer's Microsoft Merchant Center stores (for Shopping campaigns). */
   listStores?(accountId: string): Promise<MerchantStore[]>;
   updateAdGroups(accountId: string, campaignId: string, patches: AdGroupPatch[]): Promise<MutationResult>;
@@ -715,4 +717,22 @@ export interface AdsBackend {
 
   /** Raw call to any Microsoft Advertising REST v13 operation (live only). */
   rawRequest(accountId: string, service: MsService, path: string, method: 'GET' | 'POST' | 'PUT' | 'DELETE', body?: unknown): Promise<unknown>;
+}
+
+export interface MerchantFeedItem {
+  /** Offer id (lower case). */
+  id: string;
+  title: string | null;
+  price: number | null;
+  availability: string | null;
+  link: string | null;
+  status: 'approved' | 'warning' | 'disapproved';
+  issues: string[];
+}
+
+export interface MerchantFeed {
+  stores: MerchantStore[];
+  items: MerchantFeedItem[];
+  /** False when Microsoft's product status API is not open for the account – then only the catalogue is here. */
+  statusesAvailable: boolean;
 }
