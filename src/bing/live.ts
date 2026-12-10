@@ -25,6 +25,8 @@ import type {
   TargetLevel,
   DeviceName,
   GeoLocation,
+  MerchantFeed,
+  MerchantFeedItem,
   MerchantStore,
   TargetChanges,
   TargetCriterion,
@@ -1107,6 +1109,62 @@ export class LiveBackend implements AdsBackend {
       if (issues) issues = await this.offerIssues(store, issues, ctx, signal).catch(() => null);
     }
     return { offers, issues };
+  }
+
+  /**
+   * The whole feed with status per product: every offer of the customer's stores (not only those
+   * that showed or sold) and the item level issues from the product status API, where it is open.
+   */
+  async merchantFeed(accountId: string, signal?: AbortSignal): Promise<MerchantFeed> {
+    const ctx = await this.ctx(accountId);
+    const res = await this.client.call<{ BMCStores?: Json[] | null }>('campaign', 'BMCStores/QueryByCustomerId', { body: {}, signal, ...ctx });
+    const stores = (res.BMCStores ?? []).filter((s) => s.IsActive !== false && s.HasCatalog !== false).map((s) => ({ id: str(s.Id), name: str(s.Name) || str(s.Id) }));
+    if (!stores.length) throw new Error('Ingen Merchant Center-butik med katalog er knyttet til kontoen.');
+    const items = new Map<string, MerchantFeedItem>();
+    let statusesAvailable = true;
+    for (const store of stores) {
+      let token = '';
+      for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
+        const q = new URLSearchParams({ 'max-results': '250', ...(token ? { 'start-token': token } : {}) });
+        const list = await this.client.content<{ resources?: Json[]; nextPageToken?: string }>(`${CONTENT_PRODUCTS}/${store.id}/products?${q}`, { signal, ...ctx });
+        for (const o of list.resources ?? []) {
+          const id = (str(o.offerId) || offerIdOf(str(o.id))).toLowerCase();
+          if (!id) continue;
+          const price = o.price as { value?: string | number } | undefined;
+          items.set(id, {
+            id,
+            title: str(o.title) || null,
+            price: price?.value !== undefined && price.value !== '' ? Number(price.value) : null,
+            availability: str(o.availability) || null,
+            link: str(o.link) || null,
+            status: 'approved',
+            issues: [],
+          });
+        }
+        token = str(list.nextPageToken);
+        if (!token) break;
+      }
+      try {
+        let t = '';
+        for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
+          const q = new URLSearchParams({ 'max-results': '250', ...(t ? { 'continuation-token': t } : {}) });
+          const st = await this.client.content<{ resources?: Json[]; nextPageToken?: string }>(`${CONTENT_STATUSES}/${store.id}/productstatuses?${q}`, { signal, ...ctx });
+          for (const r of st.resources ?? []) {
+            const id = offerIdOf(str(r.productId));
+            const item = items.get(id);
+            if (!item) continue;
+            const issues = (Array.isArray(r.itemLevelIssues) ? (r.itemLevelIssues as Json[]) : []).map((i) => str(i.description) || str(i.code)).filter(Boolean);
+            item.issues = issues;
+            item.status = /disapproved/i.test(str(r.status)) ? 'disapproved' : issues.length ? 'warning' : 'approved';
+          }
+          t = str(st.nextPageToken);
+          if (!t) break;
+        }
+      } catch {
+        statusesAvailable = false;
+      }
+    }
+    return { stores, items: [...items.values()], statusesAvailable };
   }
 
   private async offerIssues(store: string, into: Map<string, ProductIssue>, ctx: { accountId: string; customerId: string }, signal?: AbortSignal) {
