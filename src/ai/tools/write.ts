@@ -1189,23 +1189,28 @@ The team standard is set on the campaign in the same card where it is missing: m
     name: 'add_negative_keywords',
     kind: 'write',
     description:
-      'Add negative keywords to a campaign (omit adGroupId) or an ad group. Match types: Exact or Phrase. Use for search terms that waste spend. The tool refuses negatives that already exist, and when a negative would block one of your own active keywords it lists them and always asks the user first. Reads the negatives back afterwards.',
+      'Add negative keywords to a campaign (omit adGroupId), an ad group, or the whole ACCOUNT (accountLevel: true – blocks them in every campaign; use it for words that are never wanted anywhere, e.g. "brugt", "temu", jobs, free). Match types: Exact or Phrase. Use for search terms that waste spend. The tool refuses negatives that already exist, and when a negative would block one of your own active keywords it lists them and always asks the user first. Reads the negatives back afterwards.',
     schema: z.object({
-      campaignId: z.string(),
+      campaignId: z.string().optional().describe('Required unless accountLevel is true.'),
       adGroupId: z.string().optional(),
+      accountLevel: z.boolean().optional().describe('true = negative keywords on the whole account (all campaigns). Then omit campaignId and adGroupId.'),
       keywords: z.array(z.object({ text: z.string().min(1).max(100), matchType: z.enum(['Exact', 'Phrase']) })).min(1).max(500),
       reason,
     }),
-    label: (i) => `Tilføjer ${i.keywords.length} negative søgeord`,
+    label: (i) => `Tilføjer ${i.keywords.length} negative søgeord${i.accountLevel ? ' på kontoen' : ''}`,
     async plan(input, ctx) {
-      const c = await getCampaign(ctx, input.campaignId);
-      const g = input.adGroupId ? await getLiveAdGroup(ctx, c.id, input.adGroupId) : null;
-      const target = g ? `annoncegruppen ${g.name}` : `kampagnen ${c.name}`;
-      const entityType = g ? 'AdGroup' : 'Campaign';
-      const entityId = g ? g.id : c.id;
+      const account = !!input.accountLevel;
+      if (account && (input.campaignId || input.adGroupId)) throw new Error('Kontoniveau gælder hele kontoen – udelad campaignId og adGroupId, eller udelad accountLevel.');
+      if (!account && !input.campaignId) throw new Error('Angiv campaignId – eller accountLevel: true for negative søgeord på hele kontoen.');
+      const c = account ? null : await getCampaign(ctx, input.campaignId!);
+      const g = c && input.adGroupId ? await getLiveAdGroup(ctx, c.id, input.adGroupId) : null;
+      const target = account ? 'hele kontoen' : g ? `annoncegruppen ${g.name}` : `kampagnen ${c!.name}`;
+      const entityType = account ? 'Account' : g ? 'AdGroup' : 'Campaign';
+      const entityId = account ? ctx.accountId : g ? g.id : c!.id;
+      const cid = c?.id ?? '';
       const key = (n: NegativeKeyword) => `${normalizeKeyword(n.text)}|${n.matchType}`;
 
-      const existing = await ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, c.id);
+      const existing = await ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid);
       const have = new Set(existing.map(key));
       const dupes = input.keywords.filter((k) => have.has(key(k)));
       if (dupes.length) throw new Error(`Findes allerede som negative søgeord på ${target}: ${dupes.map((k) => `"${k.text}"`).join(', ')}. Fjern dem fra kaldet.`);
@@ -1216,7 +1221,11 @@ The team standard is set on the campaign in the same card where it is missing: m
       }
 
       // Would any of them stop our own active keywords from showing?
-      const groups = g ? [g] : (await getAdGroups(ctx, c.id)).filter((x) => isActive(x.status));
+      const groups = g
+        ? [g]
+        : account
+          ? (await Promise.all((await getCampaigns(ctx)).filter((x) => isActive(x.status) && x.type === 'Search').map((x) => getAdGroups(ctx, x.id)))).flat().filter((x) => isActive(x.status))
+          : (await getAdGroups(ctx, c!.id)).filter((x) => isActive(x.status));
       const positives = (await Promise.all(groups.map((x) => getKeywords(ctx, x.id)))).flat().filter((k) => isActive(k.status));
       const conflicts: string[] = [];
       for (const n of input.keywords) {
@@ -1242,14 +1251,14 @@ The team standard is set on the campaign in the same card where it is missing: m
           changes: lines,
           dailyBudgetDelta: 0,
           increasesSpend: false,
-          campaignIds: [c.id],
+          campaignIds: c ? [c.id] : [],
           notes: conflicts,
           approvalReasons: conflicts.length ? ['Nogle af de negative søgeord vil stoppe jeres egne aktive søgeord.'] : [],
         },
         execute: async () => {
           const res = await ctx.backend.addNegativeKeywords(ctx.accountId, entityType, entityId, input.keywords);
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, c.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid), checks, failedIndexes(res));
           return report(verify(checks, res, state), { noun: 'negative søgeord', warnings: conflicts });
         },
       };
@@ -1262,19 +1271,24 @@ The team standard is set on the campaign in the same card where it is missing: m
     description:
       'Remove negative keywords from a campaign (omit adGroupId) or an ad group – e.g. when a negative blocks searches that should show ads. Name them by text (and match type, if the same text exists as both). The tool finds them, shows what goes, removes them and reads the negatives back. Can be undone (adds them again).',
     schema: z.object({
-      campaignId: z.string(),
+      campaignId: z.string().optional().describe('Required unless accountLevel is true.'),
       adGroupId: z.string().optional(),
+      accountLevel: z.boolean().optional().describe('true = remove from the account-level negatives. Then omit campaignId and adGroupId.'),
       keywords: z.array(z.object({ text: z.string().min(1).max(100), matchType: z.enum(['Exact', 'Phrase']).optional() })).min(1).max(500),
       reason,
     }),
-    label: (i) => `Fjerner ${i.keywords.length} negative søgeord`,
+    label: (i) => `Fjerner ${i.keywords.length} negative søgeord${i.accountLevel ? ' fra kontoen' : ''}`,
     async plan(input, ctx) {
-      const c = await getCampaign(ctx, input.campaignId);
-      const g = input.adGroupId ? await getLiveAdGroup(ctx, c.id, input.adGroupId) : null;
-      const target = g ? `annoncegruppen ${g.name}` : `kampagnen ${c.name}`;
-      const entityType = g ? 'AdGroup' : 'Campaign';
-      const entityId = g ? g.id : c.id;
-      const existing = await ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, c.id);
+      const account = !!input.accountLevel;
+      if (account && (input.campaignId || input.adGroupId)) throw new Error('Kontoniveau gælder hele kontoen – udelad campaignId og adGroupId, eller udelad accountLevel.');
+      if (!account && !input.campaignId) throw new Error('Angiv campaignId – eller accountLevel: true for negative søgeord på hele kontoen.');
+      const c = account ? null : await getCampaign(ctx, input.campaignId!);
+      const g = c && input.adGroupId ? await getLiveAdGroup(ctx, c.id, input.adGroupId) : null;
+      const target = account ? 'hele kontoen' : g ? `annoncegruppen ${g.name}` : `kampagnen ${c!.name}`;
+      const entityType = account ? 'Account' : g ? 'AdGroup' : 'Campaign';
+      const entityId = account ? ctx.accountId : g ? g.id : c!.id;
+      const cid = c?.id ?? '';
+      const existing = await ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid);
       const found: NegativeKeyword[] = [];
       const missing: string[] = [];
       for (const k of input.keywords) {
@@ -1297,14 +1311,14 @@ The team standard is set on the campaign in the same card where it is missing: m
           changes: lines,
           dailyBudgetDelta: 0,
           increasesSpend: true,
-          campaignIds: [c.id],
+          campaignIds: c ? [c.id] : [],
           notes: [...(missing.length ? [`Ikke fundet på ${target}: ${missing.join(', ')}.`] : []), 'Søgninger, de stoppede, kan igen vise annoncer.'],
-          undo: { tool: 'add_negative_keywords', input: { campaignId: c.id, ...(g ? { adGroupId: g.id } : {}), keywords: found.map((n) => ({ text: n.text, matchType: n.matchType })), reason: 'Fortryd' } },
+          undo: { tool: 'add_negative_keywords', input: { ...(c ? { campaignId: c.id } : { accountLevel: true }), ...(g ? { adGroupId: g.id } : {}), keywords: found.map((n) => ({ text: n.text, matchType: n.matchType })), reason: 'Fortryd' } },
         },
         execute: async () => {
           const res = await ctx.backend.deleteNegativeKeywords(ctx.accountId, entityType, entityId, found.map((n) => n.id!).filter(Boolean));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, c.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid), checks, failedIndexes(res));
           return report(verify(checks, res, state), { noun: 'negative søgeord fjernet' });
         },
       };

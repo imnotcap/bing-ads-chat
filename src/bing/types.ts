@@ -116,7 +116,7 @@ export interface NegativeKeyword {
   matchType: NegativeMatchType;
 }
 
-export type NegativeEntityType = 'Campaign' | 'AdGroup';
+export type NegativeEntityType = 'Account' | 'Campaign' | 'AdGroup';
 
 /**
  * One change to a Shopping ad group's product tree (ApplyProductPartitionActions). A new

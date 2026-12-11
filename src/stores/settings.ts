@@ -166,12 +166,13 @@ export const useSettings = create<SettingsState>()(
     }),
     {
       name: 'bac.settings',
-      version: 5,
+      version: 6,
       // v2: simpler design – click sparks are opt-in.
       // v3: the aurora background is gone, and animations no longer follow Windows by
       //     default (with Windows' animation effects off the orb and ASCII stood still).
       // v4: web search back on – the assistant checks landing pages and competitors online.
       // v5: Produkter has a Budstrategi column – put it after Status in a saved column list.
+      // v6: Produkter has an Ekskluderet column – put it after Status in a saved column list.
       migrate: (persisted, version) => {
         const p = (persisted ?? {}) as Partial<SettingsState>;
         if (version < 2 && p.appearance) p.appearance = { ...p.appearance, clickSpark: false };
@@ -187,6 +188,12 @@ export const useSettings = create<SettingsState>()(
           const cols = [...p.appearance.productColumns];
           const at = cols.indexOf('status');
           cols.splice(at >= 0 ? at + 1 : cols.length, 0, 'bidStrategy');
+          p.appearance = { ...p.appearance, productColumns: cols };
+        }
+        if (version < 6 && p.appearance?.productColumns && !p.appearance.productColumns.includes('exclusion')) {
+          const cols = [...p.appearance.productColumns];
+          const at = cols.indexOf('status');
+          cols.splice(at >= 0 ? at + 1 : cols.length, 0, 'exclusion');
           p.appearance = { ...p.appearance, productColumns: cols };
         }
         return p as SettingsState;

@@ -408,10 +408,18 @@ export const readTools = [
   defineRead({
     name: 'list_negative_keywords',
     kind: 'read',
-    description: 'List negative keywords on a campaign (omit adGroupId) or on an ad group.',
-    schema: z.object({ campaignId: z.string(), adGroupId: z.string().optional() }),
+    description: 'List negative keywords on a campaign (omit adGroupId), on an ad group, or on the whole ACCOUNT (accountLevel: true, no campaignId).',
+    schema: z.object({ campaignId: z.string().optional(), adGroupId: z.string().optional(), accountLevel: z.boolean().optional() }),
     label: () => 'Henter negative søgeord',
     async run(input, ctx) {
+      if (input.accountLevel || !input.campaignId) {
+        const negatives = await ctx.backend.listNegativeKeywords(ctx.accountId, 'Account', ctx.accountId, '');
+        return {
+          result: { level: 'Account', negatives },
+          summary: `${negatives.length} negative søgeord på kontoen`,
+          preview: { columns: [{ key: 'text', label: 'Negativt søgeord' }, { key: 'matchType', label: 'Match' }], rows: negatives.map((n) => ({ ...n })) },
+        };
+      }
       const campaign = await getCampaign(ctx, input.campaignId);
       const entityType = input.adGroupId ? 'AdGroup' : 'Campaign';
       const negatives = await ctx.backend.listNegativeKeywords(ctx.accountId, entityType, input.adGroupId ?? campaign.id, campaign.id);
