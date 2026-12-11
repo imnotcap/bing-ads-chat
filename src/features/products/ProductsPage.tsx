@@ -14,14 +14,16 @@ import { Select } from '@/components/ui/overlays';
 import { ContextMenu, copyText } from '@/components/ui/contextMenu';
 import { openExternal } from '@/lib/platform';
 import { change, derive, sumMetrics } from '@/bing/metrics';
-import { refreshProducts, useProducts, useSelectedRange } from '@/hooks/useAdsData';
+import { bidLabel } from '@/ai/tools/write';
+import { DEFAULT_ROAS_SCALE, validScale } from '@/features/dashboard/daily';
+import { refreshProducts, useCampaigns, useProducts, useSelectedRange } from '@/hooks/useAdsData';
 import { DATE_PRESET_LABELS, fmtNumber, type DatePreset } from '@/lib/format';
 import { cn, errorMessage } from '@/lib/utils';
-import { useCurrentAccount } from '@/stores/connection';
+import { useConnection, useCurrentAccount } from '@/stores/connection';
 import { useSettings } from '@/stores/settings';
 import { useUi } from '@/stores/ui';
 import { startChat } from '../chat/ChatView';
-import { COLUMN_BY_ID, toRow, type ProductRow } from './columns';
+import { COLUMN_BY_ID, toRow, type ColumnCtx, type ProductRow } from './columns';
 import { ColumnsMenu } from './ColumnsMenu';
 import { DEFAULT_PRODUCT_COLUMNS } from './defaults';
 import { ProductDialog } from './ProductDialog';
@@ -77,6 +79,10 @@ export function ProductsPage() {
   const account = useCurrentAccount();
   const currency = account?.currency ?? 'DKK';
   const { data, isLoading, error } = useProducts(range);
+  const accountId = useConnection((s) => s.accountId);
+  const savedScale = useSettings((s) => (accountId ? s.roasScales[accountId] : undefined));
+  const campaignList = useCampaigns(range);
+  const bids = useMemo(() => new Map((campaignList.data ?? []).map((c) => [c.id, bidLabel(c.bidStrategy)])), [campaignList.data]);
   const columns = useSettings((s) => s.appearance.productColumns ?? DEFAULT_PRODUCT_COLUMNS);
   const go = useUi((s) => s.go);
   const watchlist = useWatchlist();
@@ -134,6 +140,27 @@ export function ProductsPage() {
   const prevTotals = derive(sumMetrics(rows.map((r) => r.previous)));
   const filtersOn = !!query || status !== 'all' || trend !== 'all' || profit !== 'all' || campaign !== 'all' || brand !== 'all';
   const visible = columns.map((id) => COLUMN_BY_ID.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
+
+  // The watch star sits on the image when Billede is the first column – the image then starts at the left edge.
+  const starOnImage = visible[0]?.id === 'image';
+  const star = (r: ProductRow) => {
+    const on = watched.has(r.id.toLowerCase());
+    return (
+      <button
+        type="button"
+        aria-label={on ? `Stop med at overvåge ${r.title}` : `Overvåg ${r.title} live`}
+        title={on ? 'Overvåges live – klik for at fjerne' : 'Overvåg live (fx til Black Week)'}
+        onClick={(e) => {
+          e.stopPropagation();
+          toggleWatch(r);
+        }}
+        className={cn('absolute left-0.5 top-0.5 grid size-5 place-items-center rounded-md bg-white/85 transition-opacity hover:bg-white', on ? 'text-warning' : 'text-subtle opacity-0 group-hover:opacity-100')}
+      >
+        {on ? <StarFilled className="size-3.5" /> : <Star className="size-3.5" />}
+      </button>
+    );
+  };
+  const ctx: ColumnCtx = { bids, scale: validScale(savedScale ?? DEFAULT_ROAS_SCALE), star: starOnImage ? star : undefined };
 
   const clear = () => {
     setQuery('');
@@ -286,9 +313,9 @@ export function ProductsPage() {
               <table className="w-full border-separate border-spacing-0 whitespace-nowrap text-[13px]">
                 <thead>
                   <tr className="text-left text-[11.5px] font-semibold text-muted">
-                    <th className="w-8 border-b border-line bg-[#fafafb] pl-4" aria-label="Overvåg" />
-                    {visible.map((c) => (
-                      <th key={c.id} className={cn('border-b border-line bg-[#fafafb] px-3 py-2.5 first:pl-4', c.numeric && 'text-right', c.width)}>
+                    {!starOnImage && <th className="w-8 border-b border-line bg-[#fafafb] pl-4" aria-label="Overvåg" />}
+                    {visible.map((c, i) => (
+                      <th key={c.id} className={cn('border-b border-line bg-[#fafafb] px-3 py-2.5', i === 0 && starOnImage && 'pl-2', c.numeric && 'text-right', c.width)}>
                         {c.sort ? (
                           <button
                             type="button"
@@ -325,6 +352,7 @@ export function ProductsPage() {
                       ]}
                     >
                       <tr onClick={() => setOpen(r)} className="group cursor-pointer transition-colors hover:bg-brand-50/30">
+                        {!starOnImage && (
                         <td className="w-8 border-b border-line-2 pl-4">
                           <button
                             type="button"
@@ -339,11 +367,15 @@ export function ProductsPage() {
                             {watched.has(r.id.toLowerCase()) ? <StarFilled className="size-4" /> : <Star className="size-4" />}
                           </button>
                         </td>
-                        {visible.map((c) => (
-                          <td key={c.id} className={cn('border-b border-line-2 px-3 py-2 first:pl-4', c.numeric && 'text-right tabular', c.width)}>
-                            {c.cell(r, currency)}
-                          </td>
-                        ))}
+                        )}
+                        {visible.map((c, i) => {
+                          const bg = c.fill?.(r, ctx) ?? null;
+                          return (
+                            <td key={c.id} style={bg ? { backgroundColor: bg } : undefined} className={cn('border-b border-line-2 px-3 py-2', i === 0 && starOnImage && 'pl-2', c.numeric && 'text-right tabular', c.width)}>
+                              {c.cell(r, currency, ctx)}
+                            </td>
+                          );
+                        })}
                       </tr>
                     </ContextMenu>
                   ))}

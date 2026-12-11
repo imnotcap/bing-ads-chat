@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, CircleSlash, ImageOff, PackageX } from '@/
 import type { ReactNode } from 'react';
 import { ChangeBadge } from '@/components/blocks/ChangeBadge';
 import { change, derive } from '@/bing/metrics';
+import { roasColor, type RoasScale } from '@/features/dashboard/daily';
 import { campaignsLabel, statusLabel } from '@/bing/products';
 import type { DerivedMetrics, ProductPerformance } from '@/bing/types';
 import { fmtMoney, fmtNumber, fmtPercent } from '@/lib/format';
@@ -18,6 +19,15 @@ export interface ProductRow extends ProductPerformance {
 
 export const toRow = (p: ProductPerformance): ProductRow => ({ ...p, d: derive(p.metrics), p: derive(p.previous) });
 
+/** What a cell needs besides the product: the campaigns' bid strategies, the ROAS colour scale and the watch star. */
+export interface ColumnCtx {
+  /** Campaign id → bid strategy label. */
+  bids: Map<string, string>;
+  scale: RoasScale;
+  /** The watch star of a row – shown on the image when the Billede column is first. */
+  star?: (r: ProductRow) => ReactNode;
+}
+
 export interface ColumnDef {
   id: string;
   label: string;
@@ -28,7 +38,9 @@ export interface ColumnDef {
   width?: string;
   /** Value to sort by (null sorts last). */
   sort?: (r: ProductRow) => number | string | null;
-  cell: (r: ProductRow, currency: string) => ReactNode;
+  cell: (r: ProductRow, currency: string, ctx: ColumnCtx) => ReactNode;
+  /** Background of the whole cell (the ROAS colour). */
+  fill?: (r: ProductRow, ctx: ColumnCtx) => string | null;
 }
 
 const money = (v: number | null, currency: string, digits?: number) => (v === null ? '–' : fmtMoney(v, currency, digits));
@@ -50,7 +62,17 @@ export function ProductImage({ url, className }: { url: string | null; className
 }
 
 export const COLUMNS: ColumnDef[] = [
-  { id: 'image', label: 'Billede', description: 'Produktbilledet fra Merchant Center', group: 'Produkt', width: 'w-[64px]', cell: (r) => <ProductImage url={r.imageUrl} /> },
+  {
+    id: 'image',
+    label: 'Billede', description: 'Produktbilledet fra Merchant Center', group: 'Produkt',
+    width: 'w-[56px]',
+    cell: (r, _c, ctx) => (
+      <span className="relative block">
+        <ProductImage url={r.imageUrl} />
+        {ctx.star?.(r)}
+      </span>
+    ),
+  },
   {
     id: 'title',
     label: 'Titel',
@@ -68,18 +90,35 @@ export const COLUMNS: ColumnDef[] = [
   {
     id: 'status',
     label: 'Status',
-    description: 'Godkendelse i Merchant Center og hvor mange af de aktive produktkampagner produktet blev vist i',
+    description: 'Godkendelse i Merchant Center og hvor mange af de aktive produktkampagner produktet blev vist i (vises som ikon – hold musen over)',
     group: 'Produkt',
+    width: 'w-[56px]',
     sort: (r) => r.status?.servingCampaigns ?? -1,
-    cell: (r) => (
-      <span className="grid gap-0.5 whitespace-normal">
-        <span className="flex items-center gap-1.5 text-ink">
+    cell: (r) => {
+      const text = [statusLabel(r.status), campaignsLabel(r.status)].filter(Boolean).join(' · ');
+      return (
+        <span className="inline-flex" title={text} aria-label={text}>
           <StatusIcon status={r.status?.status} />
-          {statusLabel(r.status)}
         </span>
-        {campaignsLabel(r.status) && <span className="text-[11.5px] text-muted">{campaignsLabel(r.status)}</span>}
-      </span>
-    ),
+      );
+    },
+  },
+  {
+    id: 'bidStrategy',
+    label: 'Budstrategi',
+    description: 'Budstrategien på den kampagne, produktet blev vist i (flere kampagner: den mest brugte, resten i musetekst)',
+    group: 'Produkt',
+    sort: (r) => r.placements.map((p) => p.campaignId).join(','),
+    cell: (r, _c, ctx) => {
+      const labels = [...new Set(r.placements.map((p) => ctx.bids.get(p.campaignId)).filter((l): l is string => !!l))];
+      if (!labels.length) return <span className="text-muted">–</span>;
+      return (
+        <span className="block max-w-[200px] truncate text-ink-2" title={labels.join('\n')}>
+          {labels[0]}
+          {labels.length > 1 && <span className="text-muted"> +{labels.length - 1}</span>}
+        </span>
+      );
+    },
   },
   {
     id: 'issues',
@@ -129,6 +168,7 @@ export const COLUMNS: ColumnDef[] = [
     numeric: true,
     sort: (r) => r.d.roas,
     cell: (r) => (r.d.roas === null ? '–' : `${fmtNumber(r.d.roas, 2)}x`),
+    fill: (r, ctx) => (r.d.spend > 0 ? roasColor(r.d.roas, ctx.scale) : null),
   },
   {
     id: 'profit',
