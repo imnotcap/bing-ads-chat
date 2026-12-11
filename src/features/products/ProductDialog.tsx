@@ -9,6 +9,8 @@ import { NumberInput } from '@/components/ui/input';
 import { toast } from '@/components/notifications/toast';
 import { editProductEverywhere, type ProductEditOutcome, type ProductEditTarget } from '@/ai/agent';
 import { queryClient } from '@/lib/queryClient';
+import { adGroupLink, campaignLink } from '@/lib/adsLinks';
+import { clearTreeCache, excludedInGroup, groupKey, type Trees } from './exclusions';
 import { ChangeBadge } from '@/components/blocks/ChangeBadge';
 import { Button } from '@/components/ui/button';
 import { Dialog } from '@/components/ui/overlays';
@@ -41,7 +43,7 @@ function fmt(v: number | null, kind: (typeof METRICS)[number]['kind'], currency:
 }
 
 /** Unique campaign / ad group pairs the product showed in (rows without an ad group can't be edited). */
-function targetsOf(r: ProductRow): ProductEditTarget[] {
+function targetsOf(r: ProductRow, trees?: Trees, skipExcluded = false): ProductEditTarget[] {
   const seen = new Set<string>();
   const out: ProductEditTarget[] = [];
   for (const p of r.placements) {
@@ -49,6 +51,7 @@ function targetsOf(r: ProductRow): ProductEditTarget[] {
     const key = `${p.campaignId}|${p.adGroupId}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    if (skipExcluded && trees?.get(key) && excludedInGroup(trees.get(key)!, r.id)) continue;
     out.push({ campaignId: p.campaignId, campaignName: p.campaignName, adGroupId: p.adGroupId, adGroupName: p.adGroupName });
   }
   return out;
@@ -72,12 +75,13 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 }
 
 /** The second popup: confirms an exclude / bid change in every campaign the product is part of. */
-function EditDialog({ mode, product: r, currency, onClose }: { mode: 'exclude' | 'bid' | null; product: ProductRow; currency: string; onClose: (done: boolean) => void }) {
+function EditDialog({ mode, product: r, currency, trees, onClose }: { mode: 'exclude' | 'bid' | null; product: ProductRow; currency: string; trees?: Trees; onClose: (done: boolean) => void }) {
   const [amount, setAmount] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<ProductEditOutcome[] | null>(null);
-  const targets = targetsOf(r);
-  const skipped = r.placements.length - targets.length;
+  const targets = targetsOf(r, trees, mode === 'exclude');
+  const skipped = r.placements.length - targetsOf(r).length;
+  const already = targetsOf(r).length - targets.length;
   const canRun = targets.length > 0 && (mode === 'exclude' || (amount ?? 0) > 0);
 
   const run = async () => {
@@ -86,6 +90,7 @@ function EditDialog({ mode, product: r, currency, onClose }: { mode: 'exclude' |
     try {
       const res = await editProductEverywhere(mode === 'exclude' ? { kind: 'exclude' } : { kind: 'bid', amount: amount! }, { id: r.id, title: r.title }, targets);
       setOutcomes(res);
+      clearTreeCache();
       void queryClient.invalidateQueries();
       const ok = res.filter((o) => o.ok).length;
       if (ok === res.length) toast.success(mode === 'exclude' ? `Ekskluderet i ${ok} kampagne${ok === 1 ? '' : 'r'}` : `Bud ændret i ${ok} kampagne${ok === 1 ? '' : 'r'}`);
@@ -143,6 +148,7 @@ function EditDialog({ mode, product: r, currency, onClose }: { mode: 'exclude' |
           ) : (
             <p className="text-muted">Produktet har ingen kampagner/annoncegrupper i perioden, så der er intet at ændre.</p>
           )}
+          {already > 0 && !outcomes && <p className="mt-1.5 text-muted">{already} er allerede ekskluderet og springes over.</p>}
           {skipped > 0 && !outcomes && <p className="mt-1.5 text-muted">{skipped} visning{skipped === 1 ? '' : 'er'} uden annoncegruppe springes over.</p>}
           {!outcomes && <p className="mt-1.5 text-muted">Kampagnerne er dem, produktet har vist sig i denne og forrige periode. Ændringen logges under Aktivitet og kan fortrydes derfra.</p>}
         </div>
@@ -151,7 +157,7 @@ function EditDialog({ mode, product: r, currency, onClose }: { mode: 'exclude' |
   );
 }
 
-export function ProductDialog({ product: r, currency, onClose, onAsk }: { product: ProductRow | null; currency: string; onClose: () => void; onAsk: (prompt: string) => void }) {
+export function ProductDialog({ product: r, currency, trees, account, onClose, onAsk }: { product: ProductRow | null; currency: string; trees?: Trees; account: { accountId: string; customerId: string } | null; onClose: () => void; onAsk: (prompt: string) => void }) {
   const [edit, setEdit] = useState<'exclude' | 'bid' | null>(null);
   return (
     <Dialog open={!!r} onOpenChange={(o) => !o && onClose()} title={r?.title ?? ''} description={r ? `Produkt-id ${r.id}${r.brand ? ` · ${r.brand}` : ''}${r.category ? ` · ${r.category}` : ''}` : undefined} className="w-[min(860px,calc(100vw-32px))]">
@@ -254,6 +260,7 @@ export function ProductDialog({ product: r, currency, onClose, onAsk }: { produc
                     <tr className="bg-[#fafafb] text-left text-[11.5px] font-semibold text-muted">
                       <th className="px-3 py-2">Kampagne</th>
                       <th className="px-3 py-2">Annoncegruppe</th>
+                      <th className="px-3 py-2">Ekskl.</th>
                       <th className="px-3 py-2 text-right">Klik</th>
                       <th className="px-3 py-2 text-right">Forbrug</th>
                       <th className="px-3 py-2 text-right">Konv.</th>
@@ -267,10 +274,29 @@ export function ProductDialog({ product: r, currency, onClose, onAsk }: { produc
                       return (
                         <tr key={`${p.campaignId}|${p.adGroupId}`} className="border-t border-line-2">
                           <td className="max-w-[240px] truncate px-3 py-1.5 text-ink" title={p.campaignName}>
-                            {p.campaignName}
+                            {account ? (
+                              <button type="button" className="max-w-full truncate text-left hover:text-brand hover:underline" title={`Åbn kampagnen i Microsoft Advertising: ${p.campaignName}`} onClick={() => void openExternal(campaignLink(account, p.campaignId))}>
+                                {p.campaignName}
+                              </button>
+                            ) : (
+                              p.campaignName
+                            )}
                           </td>
                           <td className="max-w-[200px] truncate px-3 py-1.5 text-ink-2" title={p.adGroupName ?? ''}>
-                            {p.adGroupName ?? '–'}
+                            {account && p.adGroupId ? (
+                              <button type="button" className="max-w-full truncate text-left hover:text-brand hover:underline" title={`Åbn annoncegruppen i Microsoft Advertising: ${p.adGroupName ?? p.adGroupId}`} onClick={() => void openExternal(adGroupLink(account, p.campaignId, p.adGroupId!))}>
+                                {p.adGroupName ?? p.adGroupId}
+                              </button>
+                            ) : (
+                              (p.adGroupName ?? '–')
+                            )}
+                          </td>
+                          <td className="px-3 py-1.5">
+                            {(() => {
+                              const nodes = p.adGroupId ? trees?.get(groupKey(p.campaignId, p.adGroupId)) : undefined;
+                              if (!nodes) return <span className="text-muted">–</span>;
+                              return excludedInGroup(nodes, r.id) ? <span className="rounded-full bg-negative/10 px-2 py-0.5 text-[11.5px] font-medium text-negative">Ekskluderet</span> : <span className="text-muted">Nej</span>;
+                            })()}
                           </td>
                           <td className="px-3 py-1.5 text-right tabular">{fmtNumber(d.clicks)}</td>
                           <td className="px-3 py-1.5 text-right tabular">{fmtMoney(d.spend, currency, 2)}</td>
@@ -287,7 +313,7 @@ export function ProductDialog({ product: r, currency, onClose, onAsk }: { produc
               <p className="text-[13px] text-muted">Produktet havde ingen visninger i perioden – salget er fra perioden før.</p>
             )}
           </div>
-          <EditDialog mode={edit} product={r} currency={currency} onClose={(done) => { setEdit(null); if (done) void queryClient.invalidateQueries(); }} />
+          <EditDialog mode={edit} product={r} currency={currency} trees={trees} onClose={(done) => { setEdit(null); if (done) void queryClient.invalidateQueries(); }} />
         </div>
       )}
     </Dialog>

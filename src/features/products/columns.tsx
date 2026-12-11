@@ -3,6 +3,7 @@
  * chosen in the Kolonner menu (saved per PC in appearance.productColumns).
  */
 import { AlertTriangle, CheckCircle2, CircleSlash, ImageOff, PackageX } from '@/components/icons';
+import type { ExclusionState } from './exclusions';
 import type { ReactNode } from 'react';
 import { ChangeBadge } from '@/components/blocks/ChangeBadge';
 import { change, derive } from '@/bing/metrics';
@@ -26,6 +27,8 @@ export interface ColumnCtx {
   scale: RoasScale;
   /** The watch star of a row – shown on the image when the Billede column is first. */
   star?: (r: ProductRow) => ReactNode;
+  /** Whether the product is already excluded (null while product groups are still being read). */
+  excl?: (r: ProductRow) => ExclusionState | null;
 }
 
 export interface ColumnDef {
@@ -44,6 +47,21 @@ export interface ColumnDef {
 }
 
 const money = (v: number | null, currency: string, digits?: number) => (v === null ? '–' : fmtMoney(v, currency, digits));
+
+export function ExclusionBadge({ state }: { state: ExclusionState | null }) {
+  if (!state) return <span className="text-subtle" title="Læser produktgrupper …">…</span>;
+  if (!state.known) return <span className="text-muted" title="Produktgrupperne kunne ikke læses (eller produktet har ingen annoncegruppe)">–</span>;
+  if (state.excluded === 0) return <span className="text-muted">Nej</span>;
+  const all = state.excluded === state.known;
+  return (
+    <span
+      className={cn('inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-[11.5px] font-medium', all ? 'bg-negative/10 text-negative' : 'bg-warning-bg text-warning')}
+      title={`Ekskluderet i ${state.excluded} af ${state.known} annoncegrupper`}
+    >
+      {all ? 'Ekskluderet' : `${state.excluded} af ${state.known}`}
+    </span>
+  );
+}
 
 export function StatusIcon({ status }: { status: string | undefined }) {
   if (status === 'ok') return <CheckCircle2 className="size-4 shrink-0 text-positive" />;
@@ -102,6 +120,13 @@ export const COLUMNS: ColumnDef[] = [
         </span>
       );
     },
+  },
+  {
+    id: 'exclusion',
+    label: 'Ekskluderet',
+    description: 'Om produktet allerede er ekskluderet i produktgrupperne (læst fra Microsoft) – så du ikke tjekker det igen',
+    group: 'Produkt',
+    cell: (r, _c, ctx) => <ExclusionBadge state={ctx.excl?.(r) ?? null} />,
   },
   {
     id: 'bidStrategy',

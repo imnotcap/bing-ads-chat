@@ -23,6 +23,8 @@ import { useConnection, useCurrentAccount } from '@/stores/connection';
 import { useSettings } from '@/stores/settings';
 import { useUi } from '@/stores/ui';
 import { startChat } from '../chat/ChatView';
+import { queryClient } from '@/lib/queryClient';
+import { clearTreeCache, exclusionOf, groupsOf, useGroupTrees } from './exclusions';
 import { COLUMN_BY_ID, toRow, type ColumnCtx, type ProductRow } from './columns';
 import { ColumnsMenu } from './ColumnsMenu';
 import { DEFAULT_PRODUCT_COLUMNS } from './defaults';
@@ -32,6 +34,7 @@ import { useWatchChange, useWatchlist } from './watch';
 
 const PAGE = 50;
 
+type ExclFilter = 'all' | 'excluded' | 'active';
 type StatusFilter = 'all' | 'ok' | 'problems' | 'disapproved' | 'outofstock';
 type TrendFilter = 'all' | 'up' | 'down' | 'new' | 'stopped';
 type ProfitFilter = 'all' | 'profitable' | 'losing';
@@ -42,6 +45,11 @@ const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'problems', label: 'Med problemer' },
   { value: 'disapproved', label: 'Afvist' },
   { value: 'outofstock', label: 'Udsolgt / ikke i katalog' },
+];
+const EXCL_OPTIONS: { value: ExclFilter; label: string }[] = [
+  { value: 'all', label: 'Alle (ekskl. og ikke)' },
+  { value: 'active', label: 'Ikke ekskluderet' },
+  { value: 'excluded', label: 'Ekskluderet' },
 ];
 const TREND_OPTIONS: { value: TrendFilter; label: string }[] = [
   { value: 'all', label: 'Al udvikling' },
@@ -95,6 +103,7 @@ export function ProductsPage() {
   const [status, setStatus] = useState<StatusFilter>('all');
   const [trend, setTrend] = useState<TrendFilter>('all');
   const [profit, setProfit] = useState<ProfitFilter>('all');
+  const [excl, setExcl] = useState<ExclFilter>('all');
   const [campaign, setCampaign] = useState<string>('all');
   const [brand, setBrand] = useState<string>('all');
   const [sort, setSort] = useState<{ id: string; desc: boolean }>({ id: 'revenue', desc: true });
@@ -111,6 +120,10 @@ export function ProductsPage() {
   }, [all]);
   const brands = useMemo(() => [...new Set(all.map((r) => r.brand).filter((b): b is string => !!b))].sort((a, b) => a.localeCompare(b, 'da')), [all]);
 
+  const pmaxCampaigns = useMemo(() => new Set((campaignList.data ?? []).filter((c) => c.type === 'PerformanceMax').map((c) => c.id)), [campaignList.data]);
+  const trees = useGroupTrees(useMemo(() => groupsOf(all, pmaxCampaigns), [all, pmaxCampaigns]));
+  const exclOf = (r: ProductRow) => exclusionOf(r, trees.data);
+
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = all.filter(
@@ -118,6 +131,7 @@ export function ProductsPage() {
         (!q || r.title.toLowerCase().includes(q) || r.id.toLowerCase().includes(q) || (r.brand ?? '').toLowerCase().includes(q) || (r.category ?? '').toLowerCase().includes(q)) &&
         matchesStatus(r, status) &&
         matchesTrend(r, trend) &&
+        (excl === 'all' || (() => { const e = exclusionOf(r, trees.data); const all = !!e && e.known > 0 && e.excluded === e.known; return excl === 'excluded' ? all : !all; })()) &&
         (profit === 'all' || (profit === 'profitable' ? (r.d.roas ?? 0) >= 1 : r.d.spend > 0 && (r.d.roas ?? 0) < 1)) &&
         (campaign === 'all' || r.placements.some((p) => p.campaignId === campaign)) &&
         (brand === 'all' || r.brand === brand),
@@ -134,11 +148,11 @@ export function ProductsPage() {
       const d = typeof x === 'string' || typeof y === 'string' ? String(x).localeCompare(String(y), 'da') : x - y;
       return sort.desc ? -d : d;
     });
-  }, [all, query, status, trend, profit, campaign, brand, sort]);
+  }, [all, query, status, trend, excl, trees.data, profit, campaign, brand, sort]);
 
   const totals = derive(sumMetrics(rows.map((r) => r.metrics)));
   const prevTotals = derive(sumMetrics(rows.map((r) => r.previous)));
-  const filtersOn = !!query || status !== 'all' || trend !== 'all' || profit !== 'all' || campaign !== 'all' || brand !== 'all';
+  const filtersOn = !!query || status !== 'all' || trend !== 'all' || excl !== 'all' || profit !== 'all' || campaign !== 'all' || brand !== 'all';
   const visible = columns.map((id) => COLUMN_BY_ID.get(id)).filter((c): c is NonNullable<typeof c> => !!c);
 
   // The watch star sits on the image when Billede is the first column – the image then starts at the left edge.
@@ -160,12 +174,13 @@ export function ProductsPage() {
       </button>
     );
   };
-  const ctx: ColumnCtx = { bids, scale: validScale(savedScale ?? DEFAULT_ROAS_SCALE), star: starOnImage ? star : undefined };
+  const ctx: ColumnCtx = { bids, scale: validScale(savedScale ?? DEFAULT_ROAS_SCALE), star: starOnImage ? star : undefined, excl: exclOf };
 
   const clear = () => {
     setQuery('');
     setStatus('all');
     setTrend('all');
+    setExcl('all');
     setProfit('all');
     setCampaign('all');
     setBrand('all');
@@ -174,7 +189,9 @@ export function ProductsPage() {
     setRefreshing(true);
     setRefreshError(null);
     try {
+      clearTreeCache();
       await refreshProducts(range);
+      void queryClient.invalidateQueries({ queryKey: ['product-trees'] });
     } catch (e) {
       setRefreshError(errorMessage(e));
     } finally {
@@ -256,6 +273,7 @@ export function ProductsPage() {
               />
             </div>
             <Select<StatusFilter> triggerVariant="pill" value={status} onChange={setStatus} options={STATUS_OPTIONS} aria-label="Status" />
+            <Select<ExclFilter> triggerVariant="pill" value={excl} onChange={(v) => { setExcl(v); setShown(PAGE); }} options={EXCL_OPTIONS} aria-label="Ekskluderet" />
             <Select<TrendFilter> triggerVariant="pill" value={trend} onChange={setTrend} options={TREND_OPTIONS} aria-label="Udvikling" />
             <Select<ProfitFilter> triggerVariant="pill" value={profit} onChange={setProfit} options={PROFIT_OPTIONS} aria-label="ROAS" />
             {campaigns.length > 1 && (
@@ -402,7 +420,7 @@ export function ProductsPage() {
         {refreshError && <p className="mt-3 text-[12.5px] text-negative">{refreshError}</p>}
       </div>
 
-      <ProductDialog product={open} currency={currency} onClose={() => setOpen(null)} onAsk={ask} />
+      <ProductDialog product={open} currency={currency} trees={trees.data} account={account ? { accountId: account.id, customerId: account.customerId } : null} onClose={() => setOpen(null)} onAsk={ask} />
     </motion.div>
   );
 }
