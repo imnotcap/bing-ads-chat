@@ -923,3 +923,77 @@ export async function undoActivity(entryId: string): Promise<void> {
   });
   afterChange();
 }
+
+/* ------------------------- product edits from the UI ------------------------- */
+
+export interface ProductEditTarget {
+  campaignId: string;
+  campaignName: string;
+  adGroupId: string;
+  adGroupName: string | null;
+}
+export interface ProductEditOutcome {
+  target: ProductEditTarget;
+  ok: boolean;
+  message: string;
+}
+
+/**
+ * Excludes a product, or sets its bid, in every campaign / ad group it is part of – one
+ * `edit_product_groups` run per placement, with the same spending rules and activity log
+ * as the assistant. The caller has already got the user's explicit confirmation.
+ */
+export async function editProductEverywhere(
+  edit: { kind: 'exclude' } | { kind: 'bid'; amount: number },
+  product: { id: string; title: string },
+  targets: ProductEditTarget[],
+): Promise<ProductEditOutcome[]> {
+  const tool = getTool('edit_product_groups');
+  if (!tool || tool.kind !== 'write') throw new Error('Værktøjet til produktgrupper er ikke tilgængeligt.');
+  const ctx = await buildToolContext('', new Map(), new AbortController().signal);
+  const reason = edit.kind === 'exclude' ? `Ekskluderet fra produktdialogen: ${product.title}` : `Budændring fra produktdialogen: ${product.title}`;
+  const outcomes: ProductEditOutcome[] = [];
+  let changed = false;
+  for (const target of targets) {
+    const where = `${target.campaignName}${target.adGroupName ? ` › ${target.adGroupName}` : ''}`;
+    const input = tool.schema.parse({
+      campaignId: target.campaignId,
+      adGroupId: target.adGroupId,
+      ...(edit.kind === 'exclude' ? { exclude: [product.id] } : { itemBids: { [product.id]: edit.amount } }),
+      reason,
+    });
+    try {
+      const change = await tool.plan(input, ctx);
+      if (change.plan) {
+        const decision = evaluateGuardrails(change.plan, ctx.rules, await spendContext(ctx));
+        if (decision.verdict === 'block') {
+          useActivity.getState().add({ source: 'user', mode: ctx.backend.mode, accountId: ctx.accountId, tool: tool.name, summary: change.plan.title, changes: change.plan.changes, status: 'blocked', error: decision.reasons.join(' ') });
+          outcomes.push({ target, ok: false, message: `Blokeret af dine forbrugsregler: ${decision.reasons.join(' ')}` });
+          continue;
+        }
+      }
+      const exec = await change.execute();
+      changed = true;
+      if (change.plan) {
+        useActivity.getState().add({
+          source: 'user',
+          mode: ctx.backend.mode,
+          accountId: ctx.accountId,
+          tool: tool.name,
+          summary: change.plan.title,
+          changes: exec.changes?.length ? exec.changes : change.plan.changes,
+          status: 'success',
+          campaignIds: change.plan.campaignIds,
+          undo: exec.undo ?? change.plan.undo,
+        });
+      }
+      outcomes.push({ target, ok: true, message: exec.summary });
+    } catch (e) {
+      const message = errorMessage(e);
+      useActivity.getState().add({ source: 'user', mode: ctx.backend.mode, accountId: ctx.accountId, tool: tool.name, summary: `${edit.kind === 'exclude' ? 'Ekskludér' : 'Budændring'} ${product.id} i ${where}`, changes: [], status: 'failed', error: message });
+      outcomes.push({ target, ok: false, message });
+    }
+  }
+  if (changed) afterChange();
+  return outcomes;
+}
