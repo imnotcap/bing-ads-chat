@@ -99,6 +99,24 @@ describe('remove_negative_keywords', () => {
   });
 });
 
+describe('negative keywords on the account', () => {
+  it('adds, lists and removes account-level negatives', async () => {
+    const c = ctx();
+    const add = getTool('add_negative_keywords')!;
+    if (add.kind !== 'write') throw new Error('unexpected');
+    const { plan, execute } = await add.plan(add.schema.parse({ accountLevel: true, keywords: [{ text: 'temu', matchType: 'Phrase' }], reason: 'Aldrig relevant' }), c);
+    expect(plan!.title).toMatch(/hele kontoen/);
+    await execute();
+    const list = await c.backend.listNegativeKeywords(c.accountId, 'Account', c.accountId, '');
+    expect(list.map((n) => n.text)).toContain('temu');
+    const rm = getTool('remove_negative_keywords')!;
+    if (rm.kind !== 'write') throw new Error('unexpected');
+    const removal = await rm.plan(rm.schema.parse({ accountLevel: true, keywords: [{ text: 'temu' }], reason: 'x' }), c);
+    expect(removal.plan!.undo).toMatchObject({ tool: 'add_negative_keywords', input: { accountLevel: true } });
+    await expect(add.plan(add.schema.parse({ keywords: [{ text: 'x', matchType: 'Exact' }], reason: 'x' }), c)).rejects.toThrow(/accountLevel/);
+  });
+});
+
 describe('set_campaign_period – Black Week and other periods', () => {
   beforeEach(() => DemoBackend.reset());
   const inDays = (n: number) => {

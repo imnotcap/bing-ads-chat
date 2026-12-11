@@ -229,7 +229,7 @@ export class DemoBackend implements AdsBackend {
   async listNegativeKeywords(accountId: string, entityType: NegativeEntityType, entityId: string, _campaignId?: string): Promise<NegativeKeyword[]> {
     await this.delay();
     if (entityType === 'Campaign') this.campaign(accountId, entityId);
-    else this.adGroup(accountId, entityId);
+    else if (entityType === 'AdGroup') this.adGroup(accountId, entityId);
     return (this.state.negatives[`${entityType}:${entityId}`] ?? []).map(({ addedAt: _d, ...n }) => {
       void _d;
       return n;
@@ -379,7 +379,7 @@ export class DemoBackend implements AdsBackend {
   async deleteNegativeKeywords(accountId: string, entityType: NegativeEntityType, entityId: string, ids: string[]): Promise<MutationResult> {
     await this.delay();
     if (entityType === 'Campaign') this.campaign(accountId, entityId);
-    else this.adGroup(accountId, entityId);
+    else if (entityType === 'AdGroup') this.adGroup(accountId, entityId);
     const key = `${entityType}:${entityId}`;
     const list = this.state.negatives[key] ?? [];
     const failed: ItemError[] = [];
@@ -394,7 +394,7 @@ export class DemoBackend implements AdsBackend {
   async addNegativeKeywords(accountId: string, entityType: NegativeEntityType, entityId: string, keywords: NegativeKeyword[]): Promise<MutationResult> {
     await this.delay();
     if (entityType === 'Campaign') this.campaign(accountId, entityId);
-    else this.adGroup(accountId, entityId);
+    else if (entityType === 'AdGroup') this.adGroup(accountId, entityId);
     const list = (this.state.negatives[`${entityType}:${entityId}`] ??= []);
     const ids: string[] = [];
     const failed: ItemError[] = [];
