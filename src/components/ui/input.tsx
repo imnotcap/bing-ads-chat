@@ -14,6 +14,13 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
 ));
 Textarea.displayName = 'Textarea';
 
+/** Danish text → number. Prices (`decimal`) accept both "20,05" and "20.05"; otherwise dots are thousands separators. */
+export function parseNumber(t: string, decimal = false): number {
+  const s = t.trim().replace(/\s/g, '');
+  if (decimal) return Number(s.replace(',', '.'));
+  return Number(s.replace(/\./g, '').replace(',', '.'));
+}
+
 /** Number input that allows empty (= no limit). */
 export function NumberInput({
   value,
@@ -22,6 +29,7 @@ export function NumberInput({
   suffix,
   min = 0,
   step = 1,
+  decimal = false,
   className,
   ...rest
 }: {
@@ -31,6 +39,8 @@ export function NumberInput({
   suffix?: string;
   min?: number;
   step?: number;
+  /** Prices etc.: both comma and dot are decimal separators, and the value is kept with up to 2 decimals (no rounding to `step`). */
+  decimal?: boolean;
   className?: string;
   'aria-label'?: string;
   id?: string;
@@ -38,10 +48,10 @@ export function NumberInput({
   const [text, setText] = React.useState(value === null ? '' : String(value).replace('.', ','));
   React.useEffect(() => {
     setText((t) => {
-      const parsed = t.trim() === '' ? null : Number(t.replace(/\./g, '').replace(',', '.'));
+      const parsed = t.trim() === '' ? null : parseNumber(t, decimal);
       return parsed === value ? t : value === null ? '' : String(value).replace('.', ',');
     });
-  }, [value]);
+  }, [value, decimal]);
   return (
     <div className={cn('relative', className)}>
       <input
@@ -54,8 +64,8 @@ export function NumberInput({
           const t = e.target.value;
           setText(t);
           if (t.trim() === '') return onChange(null);
-          const n = Number(t.replace(/\./g, '').replace(',', '.'));
-          if (Number.isFinite(n) && n >= min) onChange(Math.round(n / step) * step);
+          const n = parseNumber(t, decimal);
+          if (Number.isFinite(n) && n >= min) onChange(decimal ? Math.round(n * 100) / 100 : Math.round(n / step) * step);
         }}
       />
       {suffix && <span className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-[13px] text-muted">{suffix}</span>}
