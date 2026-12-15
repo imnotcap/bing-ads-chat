@@ -40,6 +40,7 @@ import {
   strategyDataCheck,
   verify,
   type LineCheck,
+  attempt,
 } from './checks';
 import { defineWrite, expiredReason, getAdGroup, getAdGroups, getLiveAdGroup, getCampaign, getCampaigns, getKeywords, getReport, statusLabel, type ToolContext } from './context';
 
@@ -318,12 +319,12 @@ The tool checks feasibility first and refuses changes Microsoft would ignore or 
       return {
         plan,
         execute: async () => {
-          const res = await ctx.backend.updateCampaigns(
+          const res = await attempt(() => ctx.backend.updateCampaigns(
             ctx.accountId,
             input.changes.map((c) => ({ ...c, campaignId: String(c.campaignId) })),
-          );
+          ));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listCampaigns(ctx.accountId), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listCampaigns(ctx.accountId), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           const applied = [...undo.entries()].filter(([i]) => v.appliedIndexes.has(i)).map(([, inv]) => inv);
           return report(v, {
@@ -463,7 +464,7 @@ A campaign shows no ads until it has ad groups: follow up with create_ad_group (
             },
             ...(type === 'Shopping' ? [{ line: plan.changes[1]!, index: 0, verify: (s: Campaign[]) => (find(s)?.type === 'Shopping' ? null : String(find(s)?.type ?? '–')) }] : []),
           ];
-          const state = await readBack(() => ctx.backend.listCampaigns(ctx.accountId), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listCampaigns(ctx.accountId), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           const standard = id && find(state) && targeting.lines.length ? await applyTargeting(ctx, id, wanted, targeting) : null;
           return report(standard ? joinVerified(v, standard) : v, {
@@ -504,9 +505,9 @@ A campaign shows no ads until it has ad groups: follow up with create_ad_group (
           notes: ['Sletning kan ikke fortrydes. Pause er normalt det sikre valg.'],
         },
         execute: async () => {
-          const res = await ctx.backend.deleteCampaigns(ctx.accountId, campaigns.map((c) => c.id));
+          const res = await attempt(() => ctx.backend.deleteCampaigns(ctx.accountId, campaigns.map((c) => c.id)));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listCampaigns(ctx.accountId), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listCampaigns(ctx.accountId), checks, failedIndexes(res), res);
           return report(verify(checks, res, state), { noun: ['kampagne slettet', 'kampagner slettet'] });
         },
       };
@@ -748,7 +749,7 @@ The team standard is set on the campaign in the same card where it is missing: m
             return out;
           });
           const res = { ids: [...created.values()], failed };
-          const state = await readBack(read, checks, failedIndexes(res));
+          const state = await readBack(read, checks, failedIndexes(res), res);
           const verified = verify(checks, res, state);
           // The campaign's standard targeting once the ad groups are there.
           const standard = created.size && targeting.lines.length ? await applyTargeting(ctx, c.id, wanted, targeting) : null;
@@ -840,9 +841,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           undo: undo.size ? { tool: 'update_ad_groups', input: { campaignId: c.id, changes: [...undo.values()], reason: 'Fortryd tidligere ændring' } } : undefined,
         },
         execute: async () => {
-          const res = await ctx.backend.updateAdGroups(ctx.accountId, c.id, input.changes.map((x) => ({ ...x, adGroupId: String(x.adGroupId) })));
+          const res = await attempt(() => ctx.backend.updateAdGroups(ctx.accountId, c.id, input.changes.map((x) => ({ ...x, adGroupId: String(x.adGroupId) }))));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listAdGroups(ctx.accountId, c.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listAdGroups(ctx.accountId, c.id), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           const applied = [...undo.entries()].filter(([i]) => v.appliedIndexes.has(i)).map(([, inv]) => inv);
           return report(v, {
@@ -935,9 +936,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           notes,
         },
         execute: async () => {
-          const res = await ctx.backend.updateAdGroups(ctx.accountId, c.id, patches);
+          const res = await attempt(() => ctx.backend.updateAdGroups(ctx.accountId, c.id, patches));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listAdGroups(ctx.accountId, c.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listAdGroups(ctx.accountId, c.id), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           // Undo: back to the earlier end date – only when the ad groups had one and the same.
           const applied = undo.filter((u) => v.appliedIndexes.has(patches.findIndex((p) => p.adGroupId === u.adGroupId)));
@@ -1034,11 +1035,11 @@ The team standard is set on the campaign in the same card where it is missing: m
           notes,
         },
         execute: async () => {
-          const res = await ctx.backend.addKeywords(ctx.accountId, g.id, input.keywords);
+          const res = await attempt(() => ctx.backend.addKeywords(ctx.accountId, g.id, input.keywords));
           fresh(ctx);
           const find = (s: Keyword[], i: number) => s.find((x) => key(x.text, x.matchType) === key(input.keywords[i]!.text, input.keywords[i]!.matchType));
           const checks: LineCheck<Keyword[]>[] = input.keywords.map((_, index) => ({ line: lines[index]!, index, verify: (s) => (find(s, index) ? null : 'søgeordet blev ikke fundet ved genlæsning') }));
-          const state = await readBack(() => ctx.backend.listKeywords(ctx.accountId, g.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listKeywords(ctx.accountId, g.id), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           const created = input.keywords.map((_, i) => (v.appliedIndexes.has(i) ? find(state, i) : undefined)).filter((k): k is Keyword => !!k);
           const editorial = created.flatMap((k) => editorialNote(k.editorialStatus, `Søgeordet "${k.text}"`) ?? []);
@@ -1133,9 +1134,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           undo: undo.size ? { tool: 'update_keywords', input: { campaignId: c.id, adGroupId: g.id, changes: [...undo.values()], reason: 'Fortryd tidligere ændring' } } : undefined,
         },
         execute: async () => {
-          const res = await ctx.backend.updateKeywords(ctx.accountId, g.id, input.changes.map((x) => ({ ...x, keywordId: String(x.keywordId) })));
+          const res = await attempt(() => ctx.backend.updateKeywords(ctx.accountId, g.id, input.changes.map((x) => ({ ...x, keywordId: String(x.keywordId) }))));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listKeywords(ctx.accountId, g.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listKeywords(ctx.accountId, g.id), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           const applied = [...undo.entries()].filter(([i]) => v.appliedIndexes.has(i)).map(([, inv]) => inv);
           return report(v, {
@@ -1176,9 +1177,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           campaignIds: [c.id],
         },
         execute: async () => {
-          const res = await ctx.backend.deleteKeywords(ctx.accountId, g.id, targets.map((k) => k.id));
+          const res = await attempt(() => ctx.backend.deleteKeywords(ctx.accountId, g.id, targets.map((k) => k.id)));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listKeywords(ctx.accountId, g.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listKeywords(ctx.accountId, g.id), checks, failedIndexes(res), res);
           return report(verify(checks, res, state), { noun: 'søgeord slettet' });
         },
       };
@@ -1256,9 +1257,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           approvalReasons: conflicts.length ? ['Nogle af de negative søgeord vil stoppe jeres egne aktive søgeord.'] : [],
         },
         execute: async () => {
-          const res = await ctx.backend.addNegativeKeywords(ctx.accountId, entityType, entityId, input.keywords);
+          const res = await attempt(() => ctx.backend.addNegativeKeywords(ctx.accountId, entityType, entityId, input.keywords));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid), checks, failedIndexes(res), res);
           return report(verify(checks, res, state), { noun: 'negative søgeord', warnings: conflicts });
         },
       };
@@ -1316,9 +1317,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           undo: { tool: 'add_negative_keywords', input: { ...(c ? { campaignId: c.id } : { accountLevel: true }), ...(g ? { adGroupId: g.id } : {}), keywords: found.map((n) => ({ text: n.text, matchType: n.matchType })), reason: 'Fortryd' } },
         },
         execute: async () => {
-          const res = await ctx.backend.deleteNegativeKeywords(ctx.accountId, entityType, entityId, found.map((n) => n.id!).filter(Boolean));
+          const res = await attempt(() => ctx.backend.deleteNegativeKeywords(ctx.accountId, entityType, entityId, found.map((n) => n.id!).filter(Boolean)));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listNegativeKeywords(ctx.accountId, entityType, entityId, cid), checks, failedIndexes(res), res);
           return report(verify(checks, res, state), { noun: 'negative søgeord fjernet' });
         },
       };
@@ -1660,9 +1661,9 @@ The team standard is set on the campaign in the same card where it is missing: m
           undo: { tool: 'update_ads', input: { campaignId: c.id, adGroupId: g.id, changes: [...undo.values()], reason: 'Fortryd tidligere ændring' } },
         },
         execute: async () => {
-          const res = await ctx.backend.updateAds(ctx.accountId, g.id, input.changes.map((x) => ({ ...x, adId: String(x.adId) })));
+          const res = await attempt(() => ctx.backend.updateAds(ctx.accountId, g.id, input.changes.map((x) => ({ ...x, adId: String(x.adId) }))));
           fresh(ctx);
-          const state = await readBack(() => ctx.backend.listAds(ctx.accountId, g.id), checks, failedIndexes(res));
+          const state = await readBack(() => ctx.backend.listAds(ctx.accountId, g.id), checks, failedIndexes(res), res);
           const v = verify(checks, res, state);
           const applied = [...undo.entries()].filter(([i]) => v.appliedIndexes.has(i)).map(([, inv]) => inv);
           return report(v, {

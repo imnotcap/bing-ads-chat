@@ -5,7 +5,7 @@
  */
 
 const PLAIN: [RegExp, string][] = [
-  [/NullRequest|request message is null/i, 'Microsoft kunne ikke læse kaldet: et felt havde forkert navn, type eller værdi. Intet blev ændret.'],
+  [/NullRequest|request message is null/i, 'Microsoft kunne ikke læse kaldet: et felt havde forkert navn, type eller værdi.'],
   [/\((105|106)\)|InvalidCredentials|UserIsNotAuthorized/i, 'Microsoft afviste forbindelsen. Tjek Indstillinger → Forbindelser.'],
   [/\((117|207|4204)\)|CallRateExceeded|ConcurrentRequestOverLimit|for mange forespørgsler|\(429\)/i, 'Microsoft bad om en pause (for mange kald på kort tid). Prøv igen om et øjeblik.'],
   [/AdGroupExpired|expired ad group/i, 'Annoncegruppen er udløbet (slutdatoen er passeret), så den kan ikke ændres.'],
@@ -26,12 +26,22 @@ export interface PlainError {
   technical: string | null;
 }
 
+/**
+ * What reading back after the error showed (see `attempt` in tools/checks.ts) – never hidden
+ * behind the plain sentence, and never replaced by an unchecked "nothing was changed".
+ */
+function withReadBack(text: string, message: string): string {
+  // Only our own sentence – not the English hint for the assistant that may follow it.
+  const found = /(Genlæst bagefter:[^\n]*|Kunne heller ikke genlæse bagefter[^\n]*)/.exec(message);
+  return found ? `${text} ${found[1]}` : text;
+}
+
 /** Microsoft's (English) error as a Danish sentence; Danish messages from the app stay as they are. */
 export function plainError(message: string): PlainError {
   const m = message.trim();
-  for (const [pattern, text] of PLAIN) if (pattern.test(m)) return { text, technical: m };
+  for (const [pattern, text] of PLAIN) if (pattern.test(m)) return { text: withReadBack(text, m), technical: m };
   const ms = /^Microsoft Advertising \((\d+)\):\s*(.*)$/s.exec(m);
-  if (ms) return { text: `Microsoft afviste kaldet${ms[1] === '400' ? '' : ` (fejl ${ms[1]})`}. Intet blev ændret.`, technical: m };
+  if (ms) return { text: withReadBack(`Microsoft afviste kaldet${ms[1] === '400' ? '' : ` (fejl ${ms[1]})`}.`, m), technical: m };
   return { text: m, technical: null };
 }
 

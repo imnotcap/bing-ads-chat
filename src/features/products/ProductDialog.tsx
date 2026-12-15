@@ -126,7 +126,7 @@ function EditDialog({ mode, product: r, currency, trees, onClose }: { mode: 'exc
         {mode === 'bid' && !outcomes && (
           <label className="grid gap-1.5">
             <span className="font-medium text-ink">Nyt CPC-bud ({currency})</span>
-            <NumberInput value={amount} onChange={setAmount} min={0} step={0.5} placeholder="fx 12,50" suffix={currency} aria-label="Nyt bud" />
+            <NumberInput value={amount} onChange={setAmount} min={0} decimal placeholder="fx 12,50" suffix={currency} aria-label="Nyt bud" />
             <span className="text-muted">Shopping-kampagner. Performance Max har ingen bud pr. produkt, så de kan ikke ændres her.</span>
           </label>
         )}
