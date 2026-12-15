@@ -30,44 +30,47 @@ export async function userUpdateCampaigns(campaigns: Campaign[], patches: Campai
     if (Object.keys(inv).length > 1) undo.push(inv);
   }
   if (!changes.length) return true;
+  let thrown: string | null = null;
   try {
     await (await getBackend()).updateCampaigns(accountId, patches);
-    const entry = useActivity.getState().add({
-      source: 'user',
-      mode,
-      accountId,
-      tool: 'update_campaigns',
-      summary,
-      changes,
-      status: 'success',
-      campaignIds: [...new Set(changes.map((c) => c.entityId).filter((x): x is string => !!x))],
-      undo: undo.length ? { tool: 'update_campaigns', input: { changes: undo, reason: 'Fortryd' } } : undefined,
-    });
-    invalidateSpendCache();
-    void queryClient.invalidateQueries();
-    toast.success(summary, {
-      action: entry.undo
-        ? {
-            label: 'Fortryd',
-            onClick: () =>
-              void undoActivity(entry.id)
-                .then(() => toast.success('Fortrudt'))
-                .catch((e) => toast.error(errorMessage(e))),
-          }
-        : undefined,
-    });
-    return true;
   } catch (e) {
-    // Microsoft has applied changes it answered with an error – look before saying "failed".
-    const inPlace = await readBackPatches(accountId, patches);
-    const error = `${errorMessage(e)} ${inPlace === null ? 'Kunne ikke genlæse bagefter – det er ukendt, om ændringen er slået igennem.' : inPlace ? 'Genlæst bagefter: ændringen ER alligevel gennemført.' : 'Genlæst bagefter: intet er ændret.'}`;
-    useActivity.getState().add({ source: 'user', mode, accountId, tool: 'update_campaigns', summary, changes, status: inPlace ? 'success' : 'failed', error });
-    invalidateSpendCache();
-    void queryClient.invalidateQueries();
-    if (inPlace) toast.success(summary, { description: 'Microsoft svarede med en fejl, men ændringen er gennemført (bekræftet ved genlæsning).' });
-    else toast.error(inPlace === null ? 'Ukendt om ændringen gik igennem' : 'Ændringen fejlede', { description: error });
-    return !!inPlace;
+    thrown = errorMessage(e);
   }
+  // Microsoft has applied changes it answered with an error – look before saying "failed".
+  const inPlace = thrown === null ? true : await readBackPatches(accountId, patches);
+  invalidateSpendCache();
+  void queryClient.invalidateQueries();
+  if (!inPlace) {
+    const error = `${thrown} ${inPlace === null ? 'Kunne ikke genlæse bagefter – det er ukendt, om ændringen er slået igennem. Tjek i Microsoft Advertising, før du prøver igen.' : 'Genlæst bagefter: intet er ændret.'}`;
+    useActivity.getState().add({ source: 'user', mode, accountId, tool: 'update_campaigns', summary, changes, status: 'failed', error });
+    toast.error(inPlace === null ? 'Ukendt om ændringen gik igennem' : 'Ændringen fejlede', { description: error });
+    return false;
+  }
+  const note = thrown ? ' (Microsoft svarede med en fejl, men genlæsning viser, at ændringen ER gennemført)' : '';
+  const entry = useActivity.getState().add({
+    source: 'user',
+    mode,
+    accountId,
+    tool: 'update_campaigns',
+    summary: `${summary}${note}`,
+    changes,
+    status: 'success',
+    campaignIds: [...new Set(changes.map((c) => c.entityId).filter((x): x is string => !!x))],
+    undo: undo.length ? { tool: 'update_campaigns', input: { changes: undo, reason: 'Fortryd' } } : undefined,
+  });
+  toast.success(summary, {
+    description: thrown ? 'Microsoft svarede med en fejl, men ændringen er gennemført (bekræftet ved genlæsning).' : undefined,
+    action: entry.undo
+      ? {
+          label: 'Fortryd',
+          onClick: () =>
+            void undoActivity(entry.id)
+              .then(() => toast.success('Fortrudt'))
+              .catch((e) => toast.error(errorMessage(e))),
+        }
+      : undefined,
+  });
+  return true;
 }
 
 /** true when Microsoft now shows every patched value, false when not, null when it can't be read. */

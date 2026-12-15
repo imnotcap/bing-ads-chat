@@ -257,7 +257,7 @@ export async function attempt(send: () => Promise<MutationResult>): Promise<Muta
   }
 }
 
-/** Seconds waited between reads after a call that came back as an error. */
+/** Milliseconds waited between reads after a call that came back as an error (about 14 s in all). */
 const AFTER_ERROR_WAITS = [1500, 4000, 8000];
 
 /** Reads back; when something does not match yet, waits a moment and reads once more (after an error: a few times). */

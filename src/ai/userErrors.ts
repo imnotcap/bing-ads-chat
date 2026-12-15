@@ -31,7 +31,8 @@ export interface PlainError {
  * behind the plain sentence, and never replaced by an unchecked "nothing was changed".
  */
 function withReadBack(text: string, message: string): string {
-  const found = /(Genlæst bagefter:.*|Kunne heller ikke genlæse bagefter.*)$/s.exec(message);
+  // Only our own sentence – not the English hint for the assistant that may follow it.
+  const found = /(Genlæst bagefter:[^\n]*|Kunne heller ikke genlæse bagefter[^\n]*)/.exec(message);
   return found ? `${text} ${found[1]}` : text;
 }
 
