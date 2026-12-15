@@ -243,8 +243,40 @@ export interface LineCheck<S> {
   verify: (state: S) => string | null;
 }
 
-/** Reads back; when something does not match yet, waits a moment and reads once more. */
-export async function readBack<S>(read: () => Promise<S>, checks: LineCheck<S>[], skip: Set<number>): Promise<S> {
+/**
+ * Sends a write. If Microsoft answers with an error, the error is kept on the result instead of
+ * thrown, so the caller still reads back what is actually in place: Microsoft has applied
+ * changes it answered with an error (a bid strategy change came back as NullRequest and was
+ * in place a minute later). "Failed" must never be reported without looking.
+ */
+export async function attempt(send: () => Promise<MutationResult>): Promise<MutationResult> {
+  try {
+    return await send();
+  } catch (e) {
+    return { thrown: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/** Seconds waited between reads after a call that came back as an error. */
+const AFTER_ERROR_WAITS = [1500, 4000, 8000];
+
+/** Reads back; when something does not match yet, waits a moment and reads once more (after an error: a few times). */
+export async function readBack<S>(read: () => Promise<S>, checks: LineCheck<S>[], skip: Set<number>, res?: MutationResult): Promise<S> {
+  if (res?.thrown) {
+    try {
+      let state = await read();
+      for (const wait of AFTER_ERROR_WAITS) {
+        if (checks.every((c) => c.verify(state) === null)) break;
+        await sleep(wait);
+        state = await read();
+      }
+      return state;
+    } catch (e) {
+      throw new Error(
+        `${res.thrown} Kunne heller ikke genlæse bagefter (${e instanceof Error ? e.message : String(e)}) – det er UKENDT, om ændringen er slået igennem. Tjek i Microsoft Advertising, før der prøves igen.`,
+      );
+    }
+  }
   let state = await read();
   if (checks.some((c) => !skip.has(c.index) && c.verify(state) !== null)) {
     await sleep(1500);
@@ -264,11 +296,13 @@ export interface Verified {
   confirmed: string[];
   rejected: string[];
   notApplied: string[];
+  /** The call came back as an error (see `attempt`). */
+  thrown?: string;
 }
 
 /** Sorts every requested line into confirmed / rejected by Microsoft / accepted but not applied. */
 export function verify<S>(checks: LineCheck<S>[], res: MutationResult, state: S): Verified {
-  const out: Verified = { applied: [], appliedIndexes: new Set(), confirmed: [], rejected: [], notApplied: [] };
+  const out: Verified = { applied: [], appliedIndexes: new Set(), confirmed: [], rejected: [], notApplied: [], ...(res.thrown ? { thrown: res.thrown } : {}) };
   const errors = new Map((res.failed ?? []).filter((f) => f.index !== null).map((f) => [f.index!, f.message]));
   for (const c of checks) {
     const rejected = errors.get(c.index);
@@ -296,6 +330,14 @@ export function report(v: Verified, opts: { noun: string | [one: string, many: s
   const total = v.confirmed.length + v.rejected.length + v.notApplied.length;
   const noun = (n: number) => (typeof opts.noun === 'string' ? opts.noun : opts.noun[n === 1 ? 0 : 1]);
   const warnings = [...new Set(opts.warnings ?? [])];
+  if (v.thrown && !v.confirmed.length) {
+    throw new Error(`${v.thrown} Genlæst bagefter: intet af det er slået igennem. (Microsoft kan i sjældne tilfælde gennemføre en ændring senere – se ændringshistorikken, før der prøves igen.)`);
+  }
+  if (v.thrown) {
+    warnings.unshift(
+      `Microsoft svarede med en fejl (${v.thrown}), men genlæsning viser, at ${v.confirmed.length} af ${total} ${noun(total)} ALLIGEVEL er gennemført. Sig det tydeligt til brugeren – ændringen er sket.`,
+    );
+  }
   if (!v.confirmed.length) {
     const why = [...v.rejected.map((r) => `Afvist: ${r}`), ...v.notApplied.map((n) => `Ikke slået igennem: ${n}`)].join(' · ');
     throw new Error(`Intet blev ændret. ${why || 'Microsoft viser stadig de gamle værdier.'}`);

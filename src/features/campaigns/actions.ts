@@ -58,8 +58,32 @@ export async function userUpdateCampaigns(campaigns: Campaign[], patches: Campai
     });
     return true;
   } catch (e) {
-    useActivity.getState().add({ source: 'user', mode, accountId, tool: 'update_campaigns', summary, changes, status: 'failed', error: errorMessage(e) });
-    toast.error('Ændringen fejlede', { description: errorMessage(e) });
-    return false;
+    // Microsoft has applied changes it answered with an error – look before saying "failed".
+    const inPlace = await readBackPatches(accountId, patches);
+    const error = `${errorMessage(e)} ${inPlace === null ? 'Kunne ikke genlæse bagefter – det er ukendt, om ændringen er slået igennem.' : inPlace ? 'Genlæst bagefter: ændringen ER alligevel gennemført.' : 'Genlæst bagefter: intet er ændret.'}`;
+    useActivity.getState().add({ source: 'user', mode, accountId, tool: 'update_campaigns', summary, changes, status: inPlace ? 'success' : 'failed', error });
+    invalidateSpendCache();
+    void queryClient.invalidateQueries();
+    if (inPlace) toast.success(summary, { description: 'Microsoft svarede med en fejl, men ændringen er gennemført (bekræftet ved genlæsning).' });
+    else toast.error(inPlace === null ? 'Ukendt om ændringen gik igennem' : 'Ændringen fejlede', { description: error });
+    return !!inPlace;
+  }
+}
+
+/** true when Microsoft now shows every patched value, false when not, null when it can't be read. */
+async function readBackPatches(accountId: string, patches: CampaignPatch[]): Promise<boolean | null> {
+  try {
+    const now = await (await getBackend()).listCampaigns(accountId);
+    return patches.every((p) => {
+      const c = now.find((x) => x.id === p.campaignId);
+      if (!c) return false;
+      if (p.status && c.status !== p.status) return false;
+      if (p.dailyBudget !== undefined && Math.abs((c.dailyBudget ?? 0) - p.dailyBudget) > 0.005) return false;
+      if (p.name && c.name !== p.name) return false;
+      if (p.bidStrategy && c.bidStrategy?.type !== p.bidStrategy.type) return false;
+      return true;
+    });
+  } catch {
+    return null;
   }
 }

@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { PRICE_QUALIFIERS, PRICE_TYPES, PRICE_UNITS, type AdExtensionAttachment, type AdExtensionKind, type ExtensionReadLevel, type LocationIntent } from '@/bing/types';
 import type { ChangeLine } from '@/stores/activity';
 import { today } from '@/lib/format';
-import { failedIndexes, readBack, report, verify, type LineCheck } from './checks';
+import { attempt, failedIndexes, readBack, report, verify, type LineCheck } from './checks';
 import { defineRead, defineWrite, getAdGroups, getCampaign, getCampaigns, memo, type ToolContext } from './context';
 import { KIND_DA, planAttach, placesOf, type Target } from './extensionPlan';
 import { describeLink, findDuplicates, LEVEL_DA, shownLevel } from './sitelinkSets';
@@ -71,8 +71,8 @@ export const extensionTools = [
       return {
         plan: { kind: 'update', title: `Placeringer · ${c.name}`, reason: input.reason, changes: [line], dailyBudgetDelta: 0, increasesSpend: want !== 'PeopleIn', campaignIds: [c.id] },
         execute: async () => {
-          const res = await ctx.backend.setLocationIntent!(ctx.accountId, c.id, want);
-          const state = await readBack(async () => (await ctx.backend.getLocationIntent!(ctx.accountId, c.id)).intent, checks, failedIndexes(res));
+          const res = await attempt(() => ctx.backend.setLocationIntent!(ctx.accountId, c.id, want));
+          const state = await readBack(async () => (await ctx.backend.getLocationIntent!(ctx.accountId, c.id)).intent, checks, failedIndexes(res), res);
           return report(verify(checks, res, state), {
             noun: 'ændring',
             undo: { tool: 'set_location_intent', input: { campaignId: c.id, intent: now.intent === 'PeopleIn' ? 'presence' : 'presenceOrInterest', reason: 'Fortryd placeringsindstilling' } },
@@ -374,7 +374,7 @@ export const extensionTools = [
           };
           const checks: LineCheck<State>[] = removals.map((r, i) => ({ line: lines[i]!, index: i, verify: (s) => (s.has(`${r.level}|${r.item.extensionId}|${r.item.entityId}`) ? 'sidder der stadig' : null) }));
           const res = { failed };
-          const state = await readBack(readState, checks, failedIndexes(res));
+          const state = await readBack(readState, checks, failedIndexes(res), res);
           return report(verify(checks, res, state), { noun: [`${KIND_DA[kind].one.toLowerCase()} fjernet`, `${KIND_DA[kind].many} fjernet`] });
         },
       };

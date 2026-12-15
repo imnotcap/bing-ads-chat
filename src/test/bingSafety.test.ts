@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { plainError } from '@/ai/userErrors';
 import { getTool, type ToolContext } from '@/ai/tools';
 import { collectAmounts, finalLength, negativeBlocks, normalizeKeyword, rawErrors } from '@/ai/tools/write';
 import { findOperation, isReadOperation, searchOperations } from '@/bing/msOperations';
@@ -381,5 +382,45 @@ describe('reading campaign targeting', () => {
       { device: 'Tablet', adjustment: '0 %' },
     ]);
     expect(camp!.schedule[0]).toEqual({ day: 'Mandag', blocks: '08–16 +10 %' });
+  });
+});
+
+describe('a write that comes back as an error is read back before "failed" is said', () => {
+  const pause = async (backend: DemoBackend) => {
+    const id = (await backend.listCampaigns('1000001')).find((c) => c.status === 'Active')!.id;
+    const tool = getTool('update_campaigns')!;
+    if (tool.kind !== 'write') throw new Error('unexpected');
+    return { id, planned: await tool.plan(tool.schema.parse({ changes: [{ campaignId: id, status: 'Paused' }], reason: 'x' }), ctx(backend)) };
+  };
+
+  it('reports success with a warning when Microsoft applied it anyway', async () => {
+    const backend = new DemoBackend(0);
+    const real = backend.updateCampaigns.bind(backend);
+    backend.updateCampaigns = async (a, p) => {
+      await real(a, p);
+      throw new Error('Microsoft Advertising (400): The request message is null. (NullRequest)');
+    };
+    const { planned } = await pause(backend);
+    const out = await planned.execute();
+    expect(out.summary).toMatch(/Bekræftet/);
+    expect(JSON.stringify(out.result)).toMatch(/ALLIGEVEL er gennemført/);
+  });
+
+  it('says what reading back showed when nothing changed', async () => {
+    vi.useFakeTimers();
+    try {
+      const backend = new DemoBackend(0);
+      backend.updateCampaigns = async () => {
+        throw new Error('Microsoft Advertising (400): The request message is null. (NullRequest)');
+      };
+      const { planned } = await pause(backend);
+      const run = planned.execute();
+      const check = expect(run).rejects.toThrow(/NullRequest.*Genlæst bagefter: intet af det er slået igennem/s);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await check;
+      expect(plainError(((await run.catch((e: Error) => e)) as Error).message).text).toMatch(/Genlæst bagefter/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

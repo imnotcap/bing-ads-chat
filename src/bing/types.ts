@@ -395,6 +395,11 @@ export interface MutationResult {
   partialErrors?: string[];
   /** The same errors with the position of the item they belong to. */
   failed?: ItemError[];
+  /**
+   * The whole call came back as an error (set by `attempt`). Microsoft can still have applied
+   * it, so the change is read back before anything is reported – never assume "nothing changed".
+   */
+  thrown?: string;
 }
 
 /* ---------------- reporting ---------------- */
